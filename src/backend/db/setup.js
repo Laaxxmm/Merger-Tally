@@ -361,6 +361,13 @@ function runMigrations(db) {
         db.exec("ALTER TABLE companies ADD COLUMN sync_modules TEXT DEFAULT '{}'");
         console.log('[Migration M3] Added sync_modules column to companies.');
     }
+
+    // Migration M4: Geographic metadata columns
+    const cols2 = db.pragma('table_info(companies)').map(c => c.name);
+    if (!cols2.includes('state'))       { db.exec("ALTER TABLE companies ADD COLUMN state TEXT DEFAULT ''");       console.log('[Migration M4] Added state column.'); }
+    if (!cols2.includes('city'))        { db.exec("ALTER TABLE companies ADD COLUMN city TEXT DEFAULT ''");        console.log('[Migration M4] Added city column.'); }
+    if (!cols2.includes('location'))    { db.exec("ALTER TABLE companies ADD COLUMN location TEXT DEFAULT ''");    console.log('[Migration M4] Added location column.'); }
+    if (!cols2.includes('entity_type')) { db.exec("ALTER TABLE companies ADD COLUMN entity_type TEXT DEFAULT ''"); console.log('[Migration M4] Added entity_type column.'); }
 }
 
 module.exports = { initDatabase, getDbPath, DB_DIR };

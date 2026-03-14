@@ -105,8 +105,29 @@
                     <h1 class="text-xl font-bold text-slate-800">TallyVision</h1>
                     <p class="text-xs text-slate-500" id="companyName">MIS Dashboard</p>
                 </div>
-                <select id="companySelect" onchange="switchCompany(this.value)"
-                    class="rounded-lg px-3 py-1.5 text-sm ml-4 max-w-[300px]">
+                <!-- Geographic Filters -->
+                <div class="flex items-center gap-2 ml-4 flex-wrap">
+                    <select id="filterState" onchange="onStateChange()"
+                        class="rounded-lg px-2.5 py-1.5 text-sm max-w-[140px]">
+                        <option value="">All States</option>
+                    </select>
+                    <select id="filterCity" onchange="onCityChange()"
+                        class="rounded-lg px-2.5 py-1.5 text-sm max-w-[140px]">
+                        <option value="">All Cities</option>
+                    </select>
+                    <select id="filterLocation" onchange="onLocationChange()"
+                        class="rounded-lg px-2.5 py-1.5 text-sm max-w-[140px]">
+                        <option value="">All Locations</option>
+                    </select>
+                    <select id="filterType" onchange="loadDashboard()"
+                        class="rounded-lg px-2.5 py-1.5 text-sm max-w-[110px]">
+                        <option value="All">All Types</option>
+                        <option value="Pharma">Pharma</option>
+                        <option value="Clinic">Clinic</option>
+                    </select>
+                </div>
+                <!-- Hidden legacy company select (kept for Save Modules compatibility) -->
+                <select id="companySelect" onchange="switchCompany(this.value)" class="hidden">
                     <option>Loading...</option>
                 </select>
             </div>
@@ -128,6 +149,24 @@
                     </div>
                     <button onclick="loadDashboard()"
                         class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-1.5 rounded-lg text-sm font-medium transition shadow-sm">Apply</button>
+                </div>
+                <div class="relative" id="downloadWrapper">
+                    <button onclick="toggleDownloadMenu()" id="downloadBtn"
+                        class="bg-slate-100 hover:bg-slate-200 text-slate-600 px-3 py-1.5 rounded-lg text-sm transition border border-slate-200">&#11015;
+                        Report</button>
+                    <div id="downloadMenu"
+                        class="hidden absolute right-0 top-full mt-1 bg-white rounded-lg shadow-lg border border-slate-200 py-1 z-50 w-44">
+                        <button onclick="downloadReport('pdf')"
+                            class="w-full text-left px-4 py-2 text-sm text-slate-700 hover:bg-slate-50 flex items-center gap-2">
+                            <span class="text-red-500">&#128196;</span> Download PDF</button>
+                        <button onclick="downloadReport('xlsx')"
+                            class="w-full text-left px-4 py-2 text-sm text-slate-700 hover:bg-slate-50 flex items-center gap-2">
+                            <span class="text-green-600">&#128202;</span> Download Excel</button>
+                        <div class="border-t border-slate-100 my-1"></div>
+                        <button onclick="downloadReport('docx')"
+                            class="w-full text-left px-4 py-2 text-sm text-slate-700 hover:bg-slate-50 flex items-center gap-2">
+                            <span class="text-blue-600">&#128203;</span> CFO Insights (Word)</button>
+                    </div>
                 </div>
                 <button onclick="showSetup()"
                     class="bg-slate-100 hover:bg-slate-200 text-slate-600 px-3 py-1.5 rounded-lg text-sm transition border border-slate-200">&#9881;
@@ -293,6 +332,36 @@
                     <p class="text-xs text-slate-400 mt-3">Stock Item Ledger is available on-demand from the Stock Summary table.</p>
                 </div>
 
+                <!-- Location Tag -->
+                <div class="border border-amber-200 rounded-xl p-4 bg-amber-50">
+                    <h3 class="text-sm font-semibold text-amber-800 mb-1">&#128205; Location Tag <span class="font-normal text-amber-600">(tag this Tally file before syncing)</span></h3>
+                    <p class="text-xs text-amber-600 mb-3">This lets you filter the dashboard by State, City, Location and Type.</p>
+                    <div class="grid grid-cols-2 gap-3">
+                        <div>
+                            <label class="block text-xs text-slate-500 mb-1 font-medium">State</label>
+                            <input id="syncState" type="text" placeholder="e.g. Telangana"
+                                class="w-full rounded-lg px-3 py-2 text-sm">
+                        </div>
+                        <div>
+                            <label class="block text-xs text-slate-500 mb-1 font-medium">City</label>
+                            <input id="syncCity" type="text" placeholder="e.g. Hyderabad"
+                                class="w-full rounded-lg px-3 py-2 text-sm">
+                        </div>
+                        <div>
+                            <label class="block text-xs text-slate-500 mb-1 font-medium">Location</label>
+                            <input id="syncLocation" type="text" placeholder="e.g. Jubilee Hills"
+                                class="w-full rounded-lg px-3 py-2 text-sm">
+                        </div>
+                        <div>
+                            <label class="block text-xs text-slate-500 mb-1 font-medium">Type</label>
+                            <select id="syncType" class="w-full rounded-lg px-3 py-2 text-sm">
+                                <option value="Pharma">Pharma</option>
+                                <option value="Clinic">Clinic</option>
+                            </select>
+                        </div>
+                    </div>
+                </div>
+
                 <div class="flex items-center gap-2 mb-2">
                     <label class="flex items-center gap-2 cursor-pointer">
                         <input id="settForceResync" type="checkbox" class="w-4 h-4 accent-red-500">
@@ -352,6 +421,8 @@
                 { label: 'Direct Expenses', raw: data.directExpenses, value: fmt(data.directExpenses), accent: '#dc2626', onclick: "showAnalysis('directexp','Direct Expenses Analysis')" },
                 { label: 'Indirect Expenses', raw: data.indirectExpenses, value: fmt(data.indirectExpenses), accent: '#e11d48', onclick: "showAnalysis('indirectexp','Indirect Expenses Analysis')" },
                 { label: 'Indirect Income', raw: data.indirectIncome, value: fmt(data.indirectIncome), accent: '#65a30d', onclick: "showAnalysis('indirectinc','Indirect Income Analysis')" },
+                { label: 'Opening Stock', raw: data.openingStock, value: fmt(data.openingStock), accent: '#8b5cf6' },
+                { label: 'Closing Stock', raw: data.closingStock, value: fmt(data.closingStock), accent: '#6366f1' },
                 { label: 'Gross Profit', raw: data.grossProfit, value: fmt(data.grossProfit), accent: data.grossProfit >= 0 ? '#2563eb' : '#dc2626', onclick: "showAnalysis('grossprofit','Gross Profit Analysis')" },
                 { label: 'Net Profit', raw: data.netProfit, value: fmt(data.netProfit), accent: data.netProfit >= 0 ? '#7c3aed' : '#dc2626', onclick: "showAnalysis('netprofit','Net Profit Analysis')" },
                 { label: 'Receivables', raw: data.receivables, value: fmt(data.receivables), accent: '#d97706', onclick: "showAnalysis('receivable','Receivables Analysis')" },
@@ -439,7 +510,7 @@
                         labels,
                         datasets: [
                             { label: 'Revenue', data: data.map(d => d.revenue), backgroundColor: greenGrad, borderRadius: 6, borderSkipped: false },
-                            { label: 'Direct Expenses', data: data.map(d => d.directExpenses), backgroundColor: redGrad, borderRadius: 6, borderSkipped: false },
+                            { label: 'Direct Expenses', data: data.map(d => (d.purchase || 0) + (d.directExpenses || 0)), backgroundColor: redGrad, borderRadius: 6, borderSkipped: false },
                             { label: 'Indirect Expenses', data: data.map(d => d.indirectExpenses), backgroundColor: amberGrad, borderRadius: 6, borderSkipped: false }
                         ]
                     },
@@ -566,23 +637,66 @@
 
         function switchCompany(companyId) {
             currentCompanyId = companyId;
-            const sel = document.getElementById('companySelect');
-            const name = sel.options[sel.selectedIndex]?.textContent || '';
-            document.getElementById('companyName').textContent = name;
             loadDashboard();
         }
 
+        // ===== GEOGRAPHIC FILTER HELPERS =====
+        function getGeoFilterParams() {
+            const state    = document.getElementById('filterState')?.value    || '';
+            const city     = document.getElementById('filterCity')?.value     || '';
+            const location = document.getElementById('filterLocation')?.value || '';
+            const type     = document.getElementById('filterType')?.value     || 'All';
+            return `state=${encodeURIComponent(state)}&city=${encodeURIComponent(city)}&location=${encodeURIComponent(location)}&type=${encodeURIComponent(type)}`;
+        }
+
+        function populateSelect(id, values, allLabel) {
+            const sel = document.getElementById(id);
+            const prev = sel.value;
+            sel.innerHTML = `<option value="">${allLabel}</option>`;
+            values.forEach(v => {
+                const opt = document.createElement('option');
+                opt.value = v; opt.textContent = v;
+                sel.appendChild(opt);
+            });
+            if (prev && [...sel.options].some(o => o.value === prev)) sel.value = prev;
+        }
+
+        async function loadGeoFilters() {
+            const states = await api('/filters/states') || [];
+            populateSelect('filterState', states, 'All States');
+            // Also refresh city/location for current selection
+            await onStateChange(false);
+        }
+
+        async function onStateChange(triggerLoad = true) {
+            const state = document.getElementById('filterState').value;
+            const cities = await api(`/filters/cities?state=${encodeURIComponent(state)}`) || [];
+            populateSelect('filterCity', cities, 'All Cities');
+            populateSelect('filterLocation', [], 'All Locations');
+            if (triggerLoad) loadDashboard();
+        }
+
+        async function onCityChange(triggerLoad = true) {
+            const state = document.getElementById('filterState').value;
+            const city  = document.getElementById('filterCity').value;
+            const locs  = await api(`/filters/locations?state=${encodeURIComponent(state)}&city=${encodeURIComponent(city)}`) || [];
+            populateSelect('filterLocation', locs, 'All Locations');
+            if (triggerLoad) loadDashboard();
+        }
+
+        async function onLocationChange() { loadDashboard(); }
+
         async function loadDashboard() {
-            if (!currentCompanyId) return console.log('No company selected');
             const btn = document.querySelector('button[onclick="loadDashboard()"]');
             if (btn) { btn.textContent = 'Loading...'; btn.disabled = true; }
             const from = document.getElementById('fromDate').value;
             const to = document.getElementById('toDate').value;
-            const q = `companyId=${currentCompanyId}&fromDate=${from}&toDate=${to}`;
+            const geoQ = getGeoFilterParams();
+            const q = `${geoQ}&fromDate=${from}&toDate=${to}`;
 
-            // Trend always uses full YTD (April → today) regardless of selected period
+            // Trend always uses full YTD
             const ytd = getYTDDates();
-            const trendQ = `companyId=${currentCompanyId}&fromDate=${ytd.from}&toDate=${ytd.to}`;
+            const trendQ = `${geoQ}&fromDate=${ytd.from}&toDate=${ytd.to}`;
 
             const [kpi, trend, topRev, topDirectExp, topIndirectExp] = await Promise.all([
                 api(`/dashboard/kpi?${q}`),
@@ -592,12 +706,20 @@
                 api(`/dashboard/top-indirect-expenses?${q}`)
             ]);
 
-            if (kpi) { cachedKpi = kpi; renderKPIs(kpi); }
-            if (trend?.length) renderTrendChart(trend);
-            if (topRev?.length) renderTopRevenue(topRev);
-            if (topDirectExp?.length) renderTopDirectExp(topDirectExp);
-            if (topIndirectExp?.length) renderTopIndirectExp(topIndirectExp);
+            if (kpi && !kpi.error) { cachedKpi = kpi; renderKPIs(kpi); }
+            renderTrendChart(trend?.length ? trend : []);
+            renderTopRevenue(Array.isArray(topRev) ? topRev : []);
+            renderTopDirectExp(Array.isArray(topDirectExp) ? topDirectExp : []);
+            renderTopIndirectExp(Array.isArray(topIndirectExp) ? topIndirectExp : []);
             if (btn) { btn.textContent = 'Apply'; btn.disabled = false; }
+
+            // Update header label
+            const state    = document.getElementById('filterState')?.value || '';
+            const city     = document.getElementById('filterCity')?.value || '';
+            const location = document.getElementById('filterLocation')?.value || '';
+            const type     = document.getElementById('filterType')?.value || '';
+            const label = [state, city, location, type].filter(Boolean).join(' › ') || 'All Companies';
+            document.getElementById('companyName').textContent = label;
         }
 
         // ===== TALLY STATUS (indicator only — never blocks dashboard) =====
@@ -614,23 +736,22 @@
         // ===== COMPANY LIST (from local DB — instant, no Tally dependency) =====
         async function loadCompanies() {
             const companies = await api('/companies');
-            if (!companies?.length) return;
-            const sel = document.getElementById('companySelect');
-            const prevId = currentCompanyId;
-            sel.innerHTML = '';
-            companies.forEach(c => {
-                const opt = document.createElement('option');
-                opt.value = c.id; opt.textContent = c.name;
-                sel.appendChild(opt);
-            });
-            if (prevId && [...sel.options].some(o => o.value == prevId)) {
-                sel.value = prevId;
-            } else {
-                currentCompanyId = companies[0].id;
-                sel.value = companies[0].id;
+            // Keep hidden legacy select in sync (for Save Modules)
+            if (companies?.length) {
+                const sel = document.getElementById('companySelect');
+                sel.innerHTML = '';
+                companies.forEach(c => {
+                    const opt = document.createElement('option');
+                    opt.value = c.id; opt.textContent = c.name;
+                    sel.appendChild(opt);
+                });
+                if (!currentCompanyId) {
+                    currentCompanyId = companies[0].id;
+                    sel.value = companies[0].id;
+                }
             }
-            const name = sel.options[sel.selectedIndex]?.textContent || '';
-            document.getElementById('companyName').textContent = name;
+            // Refresh geographic filter dropdowns
+            await loadGeoFilters();
         }
 
         // ===== SYNC =====
@@ -642,7 +763,14 @@
 
             const syncRes = await fetch(API + '/sync/start', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ companyName: company, fromDate: from, toDate: to, forceResync: document.getElementById('settForceResync').checked })
+                body: JSON.stringify({
+                    companyName: company, fromDate: from, toDate: to,
+                    forceResync: document.getElementById('settForceResync').checked,
+                    state:       document.getElementById('syncState').value.trim(),
+                    city:        document.getElementById('syncCity').value.trim(),
+                    location:    document.getElementById('syncLocation').value.trim(),
+                    entity_type: document.getElementById('syncType').value
+                })
             });
             const syncData = await syncRes.json();
 
@@ -721,6 +849,67 @@
             loadModules();
         }
         function closeSetup() { document.getElementById('setupModal').classList.add('hidden'); }
+
+        // ===== REPORT DOWNLOAD =====
+        function toggleDownloadMenu() {
+            document.getElementById('downloadMenu').classList.toggle('hidden');
+        }
+
+        // Close dropdown when clicking outside
+        document.addEventListener('click', (e) => {
+            const wrapper = document.getElementById('downloadWrapper');
+            if (wrapper && !wrapper.contains(e.target)) {
+                document.getElementById('downloadMenu').classList.add('hidden');
+            }
+        });
+
+        async function downloadReport(format) {
+            document.getElementById('downloadMenu').classList.add('hidden');
+
+            const btn = document.getElementById('downloadBtn');
+            const originalText = btn.innerHTML;
+            btn.innerHTML = '&#8987; Generating...';
+            btn.disabled = true;
+            btn.classList.add('opacity-60');
+
+            try {
+                const from = document.getElementById('fromDate').value;
+                const to   = document.getElementById('toDate').value;
+                const geoQ = getGeoFilterParams();
+                const url  = `${API}/reports/download?${geoQ}&fromDate=${from}&toDate=${to}&format=${format}`;
+
+                const response = await fetch(url);
+
+                if (!response.ok) {
+                    const err = await response.json().catch(() => ({ error: 'Unknown error' }));
+                    throw new Error(err.error || 'Download failed');
+                }
+
+                // Get filename from Content-Disposition or use fallback
+                const disposition = response.headers.get('Content-Disposition');
+                const extMap = { pdf: 'pdf', xlsx: 'xlsx', docx: 'docx' };
+                let filename = `TallyVision_Report.${extMap[format] || format}`;
+                if (disposition) {
+                    const match = disposition.match(/filename="?(.+?)"?$/);
+                    if (match) filename = match[1];
+                }
+
+                const blob = await response.blob();
+                const a = document.createElement('a');
+                a.href = URL.createObjectURL(blob);
+                a.download = filename;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(a.href);
+            } catch (err) {
+                alert('Report generation failed: ' + err.message);
+            } finally {
+                btn.innerHTML = originalText;
+                btn.disabled = false;
+                btn.classList.remove('opacity-60');
+            }
+        }
 
         async function saveSettings() {
             await fetch(API + '/settings', {
@@ -813,14 +1002,14 @@
                 // Hierarchical drill-down for P&L class types
                 analysisIsGrouped = true;
                 analysisNavStack = [];
-                analysisBaseParams = { classType: type, companyId: currentCompanyId, fromDate: from, toDate: to };
+                analysisBaseParams = { classType: type, geoQ: getGeoFilterParams(), fromDate: from, toDate: to };
                 document.getElementById('analysisTrendCard').classList.remove('hidden');
                 await loadGroupLevel(null, title);
             } else if (type === 'cashbank') {
                 // Hierarchical drill-down for Cash & Bank
                 analysisIsGrouped = true;
                 analysisNavStack = [];
-                analysisBaseParams = { groupRoot: 'Cash-in-Hand,Bank Accounts', mode: 'balance', companyId: currentCompanyId, fromDate: from, toDate: to };
+                analysisBaseParams = { groupRoot: 'Cash-in-Hand,Bank Accounts', mode: 'balance', geoQ: getGeoFilterParams(), fromDate: from, toDate: to };
                 document.getElementById('analysisTrendCard').classList.remove('hidden');
                 await loadGroupLevel(null, title);
             } else if (type === 'grossprofit' || type === 'netprofit') {
@@ -902,14 +1091,14 @@
                 analysisIsGrouped = false;
                 analysisNavStack = [];
                 document.getElementById('analysisTrendCard').classList.add('hidden');
-                const data = await api(`/dashboard/receivable-ageing?companyId=${currentCompanyId}`);
+                const data = await api(`/dashboard/receivable-ageing?${getGeoFilterParams()}`);
                 const rows = data?.map(r => ({ name: r.party_name, amount: r.total })) || [];
                 renderFlatView(rows);
             } else if (type === 'payable') {
                 analysisIsGrouped = false;
                 analysisNavStack = [];
                 document.getElementById('analysisTrendCard').classList.add('hidden');
-                const data = await api(`/dashboard/payable-ageing?companyId=${currentCompanyId}`);
+                const data = await api(`/dashboard/payable-ageing?${getGeoFilterParams()}`);
                 const rows = data?.map(r => ({ name: r.party_name, amount: r.total })) || [];
                 renderFlatView(rows);
             } else {
@@ -921,7 +1110,7 @@
 
         async function loadGroupLevel(parentGroup, labelOverride) {
             const p = analysisBaseParams;
-            let url = `/dashboard/group-breakdown?companyId=${p.companyId}&fromDate=${p.fromDate}&toDate=${p.toDate}`;
+            let url = `/dashboard/group-breakdown?${p.geoQ}&fromDate=${p.fromDate}&toDate=${p.toDate}`;
             if (p.classType) url += `&classType=${p.classType}`;
             if (p.groupRoot) url += `&groupRoot=${encodeURIComponent(p.groupRoot)}`;
             if (p.mode) url += `&mode=${p.mode}`;
@@ -953,7 +1142,7 @@
             const parentGroup = target.parentGroup;
 
             // Re-fetch that level
-            let url = `/dashboard/group-breakdown?companyId=${p.companyId}&fromDate=${p.fromDate}&toDate=${p.toDate}`;
+            let url = `/dashboard/group-breakdown?${p.geoQ}&fromDate=${p.fromDate}&toDate=${p.toDate}`;
             if (p.classType) url += `&classType=${p.classType}`;
             if (p.groupRoot) url += `&groupRoot=${encodeURIComponent(p.groupRoot)}`;
             if (p.mode) url += `&mode=${p.mode}`;
@@ -1019,7 +1208,7 @@
         async function loadAnalysisTrend() {
             const ytd = getYTDDates();
             const p = analysisBaseParams;
-            let url = `/dashboard/item-monthly-trend?companyId=${p.companyId}&fromDate=${ytd.from}&toDate=${ytd.to}`;
+            let url = `/dashboard/item-monthly-trend?${p.geoQ}&fromDate=${ytd.from}&toDate=${ytd.to}`;
             if (p.classType) url += `&classType=${p.classType}`;
             if (p.groupRoot) url += `&groupRoot=${encodeURIComponent(p.groupRoot)}`;
             if (p.mode) url += `&mode=${p.mode}`;
@@ -1037,7 +1226,7 @@
         async function loadItemTrend(itemName, itemType) {
             const ytd = getYTDDates();
             const p = analysisBaseParams;
-            let url = `/dashboard/item-monthly-trend?companyId=${p.companyId}&fromDate=${ytd.from}&toDate=${ytd.to}`;
+            let url = `/dashboard/item-monthly-trend?${p.geoQ}&fromDate=${ytd.from}&toDate=${ytd.to}`;
             if (p.classType) url += `&classType=${p.classType}`;
             if (p.groupRoot) url += `&groupRoot=${encodeURIComponent(p.groupRoot)}`;
             if (p.mode) url += `&mode=${p.mode}`;
@@ -1114,7 +1303,7 @@
 
         async function loadProfitTrend(type) {
             const ytd = getYTDDates();
-            const trendQ = `companyId=${currentCompanyId}&fromDate=${ytd.from}&toDate=${ytd.to}`;
+            const trendQ = `${getGeoFilterParams()}&fromDate=${ytd.from}&toDate=${ytd.to}`;
             const data = await api(`/dashboard/monthly-trend?${trendQ}`);
             if (!data?.length) return;
 
