@@ -1,68 +1,260 @@
 # TallyVision
 
-**MIS Dashboard for Tally Prime & ERP 9**
+**MIS Dashboard & Analytics Platform for Tally Prime**
 
-TallyVision extracts financial data from Tally Prime (or ERP 9) over its native XML/HTTP interface and presents it as an interactive, web-based MIS dashboard with KPIs, charts, drill-downs, and trend analysis — all running locally on your machine. No cloud, no internet required.
+TallyVision combines real-time Tally financial data with supplementary Excel uploads (pharma billing, closing stock, revenue reports) to deliver a comprehensive MIS dashboard, interactive analytics, and automated CFO-grade reports — all running locally on your machine.
+
+---
+
+## How It Works
+
+```
+ +------------------+          +---------------------+
+ |   Tally Prime    |          |   Excel Uploads     |
+ |   (XML/HTTP)     |          |  (Drag & Drop UI)   |
+ +--------+---------+          +---------+-----------+
+          |                              |
+    XML over port 9000          File Manager (categories)
+          |                              |
+          v                              v
+ +------------------------------------------------+
+ |              TallyVision Server                 |
+ |                                                 |
+ |  +------------------+  +---------------------+  |
+ |  | Tally Sync Engine|  | Excel Parser Engine |  |
+ |  | (12 monthly      |  | (Revenue, Stock,    |  |
+ |  |  TB chunks)      |  |  Billing, Direct    |  |
+ |  +--------+---------+  |  Income)            |  |
+ |           |             +---------+-----------+  |
+ |           v                       v              |
+ |  +------------------------------------------+   |
+ |  |         SQLite Database                   |   |
+ |  |  (tallyvision.db - WAL mode)              |   |
+ |  +------------------------------------------+   |
+ |           |                                      |
+ |  +------------------------------------------+   |
+ |  |     Dynamic TB Engine + Analytics         |   |
+ |  |  (In-memory P&L, KPIs, Drill-downs)      |   |
+ |  +------------------------------------------+   |
+ |           |                                      |
+ |  +------------------------------------------+   |
+ |  |     Report Generator                      |   |
+ |  |  (Word DOCX / Excel / PDF)               |   |
+ |  +------------------------------------------+   |
+ +------------------------+------------------------+
+                          |
+                          v
+            +----------------------------+
+            |   Web Dashboard (SPA)      |
+            |   http://localhost:3456     |
+            +----------------------------+
+```
+
+---
+
+## Dashboard Layout
+
+```
++------------------------------------------------------------------------+
+|  HEADER:  TallyVision Logo  |  Type  State  City  Location  |  Date   |
++------------------------------------------------------------------------+
+|                                                                        |
+|  +----------+  +----------+  +----------+  +----------+  +----------+ |
+|  | TOTAL    |  | GROSS    |  | NET      |  | CASH &   |  | CLOSING  | |
+|  | REVENUE  |  | PROFIT   |  | PROFIT   |  | BANK     |  | STOCK    | |
+|  | 19.25 Cr |  | 5.22 Cr  |  | 90.16 L  |  | 2.27 Cr  |  | 1.04 Cr | |
+|  +----+-----+  +----------+  +----------+  +----------+  +----+-----+ |
+|       |                                                        |       |
+|  +----+-----+  +----------+  +----------+  +----------+       |       |
+|  | SALES    |  | DIRECT   |  | INDIRECT |  | PURCHASE |       |       |
+|  | 8.24 Cr  |  | INCOME   |  | INCOME   |  | 7.53 Cr  |       |       |
+|  +----------+  | 11.01 Cr |  | 11.83 L  |  +----------+       |       |
+|                +----------+  +----------+                      |       |
+|  +----------+  +----------+                                    |       |
+|  | DIRECT   |  | INDIRECT |    Click any KPI card              |       |
+|  | EXPENSES |  | EXPENSES |    to drill down into              |       |
+|  | 6.93 Cr  |  | 4.44 Cr  |    detailed analysis               |       |
+|  +----------+  +----------+                                    |       |
+|                                                                |       |
+|  +-----------------------+  +--------------------+             |       |
+|  | Top Revenue           |  | Top Direct Expenses|             |       |
+|  | [===== Doughnut =====]|  | [=== Doughnut ====]|             |       |
+|  +-----------------------+  +--------------------+             |       |
+|                                                                |       |
+|  +-----------------------------------------------------+      |       |
+|  | YTD Monthly Trend (Revenue vs Expenses + GP/NP)      |      |       |
+|  | [============== Bar + Line Chart =================]  |      |       |
+|  +-----------------------------------------------------+      |       |
+|                                                                |       |
++----------------------------------------------------------------+-------+
+          |                                                      |
+          v                                                      v
+  +---------------------------+                  +-------------------------------+
+  |  DRILL-DOWN OVERLAY       |                  |  CLOSING STOCK ANALYSIS       |
+  |  Pie chart + Table        |                  |  Expiry Risk, Slow-Moving,    |
+  |  Breadcrumb navigation    |                  |  Stockist/Manufacturer charts |
+  |  Multi-level group        |                  |  Tables with batch details    |
+  |  hierarchy                |                  +-------------------------------+
+  +---------------------------+
+```
 
 ---
 
 ## Features
 
-### Real-Time KPI Cards
-- **Gross Profit & Gross Margin %** — Revenue minus direct costs
-- **Net Profit & Net Margin %** — Bottom-line profitability
-- **Total Revenue** — All income streams (Sales + Direct Incomes)
-- **Total Direct Expenses** — Purchases, manufacturing, direct costs
-- **Total Indirect Expenses** — Overheads, admin, selling expenses
-- **Receivables & Payables** — Outstanding debtor/creditor totals
-- **Cash & Bank** — Liquid position
-- **Loans & Advances** — Borrowing position
+### Core Financial Dashboard
+| Feature | Description |
+|---------|-------------|
+| **12 KPI Cards** | Revenue, GP, NP, Cash, Sales, Purchases, Direct/Indirect Income & Expenses, Closing Stock |
+| **Interactive Charts** | Doughnut charts for Revenue, Direct & Indirect Expenses with click-through |
+| **YTD Trend** | Monthly bar chart with Revenue vs Expenses + GP/NP trend lines |
+| **Drill-Down** | Click any KPI or chart segment for pie + table with breadcrumb group navigation |
+| **Multi-Company** | Geographic filters (Type, State, City, Location) for multi-branch analytics |
+| **Date Range** | Flexible period selector with year-to-date and custom date ranges |
 
-### Interactive Charts
-- **Top Revenue Sources** — Doughnut chart of highest-earning ledgers
-- **Top Direct Expenses** — Visual breakdown of direct cost heads
-- **Top Indirect Expenses** — Overhead cost distribution
-- **YTD Monthly Trend** — Revenue vs Expenses bar chart with GP/NP lines
+### Supplementary Analytics (Excel Uploads)
 
-### Drill-Down Analysis
-Click any KPI card or chart segment to open a detailed analysis overlay:
-- **Pie chart** of group/ledger composition
-- **Sortable table** with amounts, percentages, and running totals
-- **Breadcrumb navigation** through multi-level group hierarchy
-- Works for both P&L classes and Balance Sheet groups
+```
++-------------------------------------------+
+|          FILE MANAGER                     |
+|  +-------------------------------------+ |
+|  | Drag & Drop Zone                     | |
+|  |  [Drop Excel files here]            | |
+|  +-------------------------------------+ |
+|                                           |
+|  Categories:                              |
+|  +----------+ +----------+ +----------+  |
+|  | Revenue  | | Closing  | | Direct   |  |
+|  | (Pharma  | | Stock    | | Income   |  |
+|  |  billing)| | (Expiry  | | (Health- |  |
+|  |          | |  analysis| |  plix)   |  |
+|  +----------+ +----------+ +----------+  |
+|                                           |
+|  Uploaded Files Table:                    |
+|  File Name | Category | Period | Actions  |
++-------------------------------------------+
+```
 
-### Financial Reports
-- **Trial Balance** — Monthly period-end balances for every ledger
-- **Receivable Ageing** — Debtor bills with overdue-days bucketing (0-30, 31-60, 61-90, 90+)
-- **Payable Ageing** — Creditor bills with the same aging structure
-- **Stock Summary** — Inventory valuation with opening/closing quantities and values
+| Module | Data Source | Analytics Provided |
+|--------|-----------|-------------------|
+| **Pharma Revenue** | Monthly billing Excel files | Drug revenue/profit rankings, doctor revenue, bill analysis |
+| **Closing Stock** | Stock inventory Excel files | Expiry risk, slow-moving inventory, stockist/manufacturer concentration |
+| **Direct Income** | Healthplix/clinic reports | Revenue per branch, doctor-wise income |
+| **Revenue (General)** | Branch-wise billing data | Location-wise revenue breakdowns |
 
-### Optional Modules (Per-Company Toggle)
-- **GST Analysis** — Tax entries with IGST/CGST/SGST breakdowns
-- **Cost Centre Analysis** — Expense allocation across cost centres
-- **Payroll Summary** — Employee pay-head wise breakdown
+### Closing Stock Analysis Dashboard
+
+```
++------------------------------------------------------------------------+
+|  As at February 2026 * 2 months uploaded                               |
++------------------------------------------------------------------------+
+|  +----------+  +----------+  +----------+  +----------+  +----------+ |
+|  | Total    |  | Purchase |  | Margin   |  | Active   |  | Total    | |
+|  | Stock    |  | Value    |  |   %      |  | SKUs     |  | Batches  | |
+|  | (MRP)    |  |          |  |          |  |          |  |          | |
+|  +----------+  +----------+  +----------+  +----------+  +----------+ |
+|                                                                        |
+|  +---------------------------+  +-----------------------------------+ |
+|  | Expiry Risk (Pie)         |  | Stock by Manufacturer (Bar)       | |
+|  |   Safe / Near-Expiry /    |  |   Top 10 manufacturers by value   | |
+|  |   Expired breakdown       |  |                                   | |
+|  +---------------------------+  +-----------------------------------+ |
+|                                                                        |
+|  +---------------------------+  +-----------------------------------+ |
+|  | Monthly Comparison (Bar)  |  | Top Stockists (Bar)               | |
+|  |   Stock value across      |  |   Top 10 stockists by value       | |
+|  |   uploaded months         |  |                                   | |
+|  +---------------------------+  +-----------------------------------+ |
+|                                                                        |
+|  +------------------------------------------------------------------+ |
+|  | Expired Batches Table                                             | |
+|  | Product | Manufacturer | Batch | Expiry | Qty | MRP Value        | |
+|  +------------------------------------------------------------------+ |
+|                                                                        |
+|  +------------------------------------------------------------------+ |
+|  | Slow-Moving Inventory Table (received > 1 year ago)               | |
+|  | Product | Manufacturer | Received | Qty | Value                  | |
+|  +------------------------------------------------------------------+ |
++------------------------------------------------------------------------+
+```
+
+### CFO Insights Report (Word DOCX)
+
+One-click download of a professional CFO-grade report with 6 sections:
+
+```
++------------------------------------------------------------------+
+|                    CFO Insights Report                            |
+|                    All Companies                                  |
+|                    Period: Feb 2026                                |
++------------------------------------------------------------------+
+|                                                                    |
+|  1. EXECUTIVE SUMMARY                                             |
+|     Revenue, NP, Cash KPIs + narrative bullets                    |
+|     + Expired stock alerts, near-expiry warnings                  |
+|     + Pharma sales highlights                                     |
+|                                                                    |
+|  2. PROFITABILITY & OPERATIONS                                    |
+|     2.1 P&L Comparison (MoM + YoY)                               |
+|     2.2 Geographic P&L Breakdown                                  |
+|     2.3 Revenue Concentration (Top 5)                             |
+|     2.4 Operating Expense Trends (6 months)                       |
+|     2.5 Pharma Sales Insights *NEW*                               |
+|         - Drug revenue & profit rankings                          |
+|         - Doctor-wise revenue                                     |
+|                                                                    |
+|  3. INVENTORY & STOCK HEALTH *NEW*                                |
+|     3.1 Stock Position Summary                                    |
+|     3.2 Expiry Risk Analysis (safe/near-expiry/expired)           |
+|     3.3 Slow-Moving Inventory                                     |
+|     3.4 Supplier Concentration                                    |
+|                                                                    |
+|  4. LIQUIDITY & WORKING CAPITAL                                   |
+|     Cash Position, AR Ageing, AP Ageing                           |
+|                                                                    |
+|  5. STATUTORY & TAX COMPLIANCE                                    |
+|     GST Summary, TDS/TCS, Compliance Calendar                    |
+|                                                                    |
+|  6. KEY ACTION ITEMS *NEW*                                        |
+|     Auto-generated with priority flags:                           |
+|     [HIGH] Expired stock write-off review                         |
+|     [HIGH] Near-expiry clearance pricing                          |
+|     [MED]  Slow-moving inventory liquidation                      |
+|     [MED]  AR overdue recovery escalation                         |
+|                                                                    |
++------------------------------------------------------------------+
+```
+
+### Financial Reports & Statements
+| Report | Formats | Description |
+|--------|---------|-------------|
+| **CFO Insights** | DOCX (Word) | Full narrative report with tables and action items |
+| **Trial Balance** | View + Excel | Monthly period-end balances |
+| **AR Ageing** | View + Excel/PDF | Debtor bills with 0-30/31-60/61-90/90+ day buckets |
+| **AP Ageing** | View + Excel/PDF | Creditor bills with ageing |
+| **Stock Summary** | View | Inventory with opening/closing quantities |
+| **P&L Statement** | Excel/PDF | Columnar P&L by geography |
 
 ### Data Sync Engine
 - **One-click sync** from the Settings panel
-- **Smart chunking** — Trial balance and vouchers extracted month-by-month (12 requests/year), stock summary quarterly
-- **Bare Collection API** — No SYSTEM Formulae filters (avoids crashes with certain Tally configurations)
-- **Force Resync** option for full re-extraction when needed
-- **Live progress bar** with real-time status updates
-- **Sync log** for audit trail of every extraction
+- **Smart chunking** — TB extracted month-by-month (12 requests/year)
+- **Bare Collection API** — No SYSTEM Formulae (crash-proof)
+- **Force Resync** option for full re-extraction
+- **Live progress bar** with status updates
 
 ---
 
 ## Requirements
 
 - **Node.js** v18 or later
-- **Tally Prime** (or Tally ERP 9) running with its XML/HTTP server enabled
-- Both Tally and TallyVision must run on the same machine (or be network-accessible)
+- **Tally Prime** running with XML/HTTP server enabled (port 9000)
+- Both Tally and TallyVision on the same machine (or LAN-accessible)
 
 ### Tally Configuration
 1. Open Tally Prime
-2. Press **F12** (Configuration) or go to **F1 > Settings > Connectivity**
+2. Press **F12** > **Connectivity**
 3. Set **Enable ODBC / XML Server** to **Yes**
-4. Note the port (default: **9000**)
+4. Default port: **9000**
 
 ---
 
@@ -70,163 +262,216 @@ Click any KPI card or chart segment to open a detailed analysis overlay:
 
 ```bash
 # Clone the repository
-git clone https://github.com/Laaxxmm/Tally_Vision.git
-cd Tally_Vision
+git clone https://github.com/Laaxxmm/Merger-Tally.git
+cd Merger-Tally
 
 # Install dependencies
 npm install
 
-# Initialize the database (first time only)
+# Initialize the database
 npm run setup-db
 
 # Start the server
 npm start
 ```
 
-The dashboard opens at **http://localhost:3456**
+Dashboard opens at **http://localhost:3456**
 
 ---
 
 ## Quick Start
 
-1. **Start Tally Prime** with at least one company open
-2. **Run** `npm start` — server launches on port 3456
-3. **Open** http://localhost:3456 in your browser
-4. **Click the Settings icon** (top-right) to configure:
-   - Tally Host (default: `localhost`) and Port (default: `9000`)
-   - Fiscal year start/end dates
-   - Select the company to sync
-   - Enable optional modules (GST, Cost Centres, Payroll) if needed
-5. **Click Sync** — watch the progress bar as data extracts
-6. **Explore** — click KPI cards, chart segments, and table rows to drill down
-
----
-
-## Architecture
-
 ```
-Tally Prime / ERP 9
-    |  (XML over HTTP, port 9000)
-    v
-TallyConnector            UTF-16LE encoded XML requests/responses
-    |
-    v
-DataExtractor             Chunked month-by-month extraction
-    |
-    v
-SQLite Database           Local storage (data/tallyvision.db)
-    |
-    v
-Express REST API          Dynamic TB engine, in-memory computation
-    |
-    v
-Dashboard SPA             Chart.js + Tailwind CSS single-page app
+Step 1                Step 2              Step 3              Step 4
++----------+         +----------+        +-----------+       +----------+
+| Start    |  --->   | Open     | --->   | Click     | --->  | Explore  |
+| Tally    |         | Dashboard|        | Sync in   |       | KPIs,    |
+| Prime    |         | :3456    |        | Settings  |       | Charts,  |
++----------+         +----------+        +-----------+       | Reports  |
+                                                              +----------+
+                                               |
+                                               v
+                                         +-----------+
+                                         | Upload    |
+                                         | Excel     |
+                                         | files via |
+                                         | File Mgr  |
+                                         +-----------+
 ```
 
-### Key Design Decisions
-- **Dynamic TB Engine** — Builds in-memory ledger-to-group maps, computes all P&L/BS figures in Node.js (~8ms per query). No SQL JOINs.
-- **P&L Classification** — Uses Tally's `bs_pl`, `dr_cr`, `affects_gross_profit` metadata to automatically classify all groups (including custom ones) into Revenue, Direct Expenses, Indirect Expenses, etc.
-- **Monthly TB Chunks** — Trial balance extracted per-month (12 requests/year) ensures accurate period data without cumulative distortion.
-- **Bare Collection API** — Voucher extraction uses no SYSTEM Formulae filters, preventing "Bad formula!" crashes with certain Tally company configurations.
-- **TB-Based Trends** — Monthly trend chart uses Trial Balance data (not vouchers) for authoritative P&L breakdown, since Tally's Collection API doesn't expand ledger details for all voucher types (notably Purchase).
+1. **Start Tally Prime** with companies open
+2. **Run** `npm start` — server on port 3456
+3. **Open** http://localhost:3456
+4. **Configure & Sync** via Settings (Tally host, port, fiscal dates, company)
+5. **Upload Excel files** via File Manager for supplementary analytics
+6. **Download Reports** — CFO Insights (Word), Excel, PDF from the Reports dropdown
 
 ---
 
 ## Project Structure
 
 ```
-TallyVision/
-├── package.json
-├── README.md
-├── HANDOFF.md
-├── src/
-│   ├── backend/
-│   │   ├── server.js                  # Express REST API + Dynamic TB engine
-│   │   ├── tally-connector.js         # TCP ping + XML communication (utf-16le)
-│   │   ├── run-extraction.js          # CLI extraction runner
-│   │   ├── db/
-│   │   │   └── setup.js               # SQLite schema (14 tables, migrations)
-│   │   └── extractors/
-│   │       ├── xml-templates.js       # TDL XML templates for Tally reports
-│   │       └── data-extractor.js      # Chunked extraction engine
-│   └── frontend/
-│       └── dashboard.html             # Single-page dashboard (Chart.js + Tailwind)
-└── data/
-    └── tallyvision.db                 # SQLite database (auto-created, not in git)
+TallyVision_2.0/
++-- package.json
++-- README.md
++-- HANDOFF.md
++-- TODO.md
++-- src/
+|   +-- backend/
+|   |   +-- server.js                 # Express API + Dynamic TB + Upload handlers (2,979 lines)
+|   |   +-- docx-generator.js         # CFO Word report builder (794 lines)
+|   |   +-- report-generator.js       # PDF + Excel report engine (535 lines)
+|   |   +-- tally-connector.js        # TCP/XML communication with Tally (178 lines)
+|   |   +-- run-extraction.js         # CLI extraction runner
+|   |   +-- db/
+|   |   |   +-- setup.js              # SQLite schema (17 tables, migrations) (444 lines)
+|   |   +-- extractors/
+|   |       +-- xml-templates.js      # TDL XML templates for Tally (213 lines)
+|   |       +-- data-extractor.js     # Chunked extraction engine (730 lines)
+|   +-- frontend/
+|       +-- dashboard.html            # Single-page app (3,539 lines)
++-- data/
+|   +-- tallyvision.db               # SQLite database (auto-created)
+|   +-- uploads/                      # Uploaded Excel files (organized by company/category)
++-- .claude/
+    +-- launch.json                   # Dev server config
+```
+
+---
+
+## Architecture
+
+```
++-----------------+        +------------------+
+|  TALLY PRIME    |        |  EXCEL FILES     |
+|  (ERP System)   |        |  (User Uploads)  |
++--------+--------+        +--------+---------+
+         |                          |
+   XML/HTTP:9000            POST /api/upload
+         |                          |
++--------v--------------------------v---------+
+|            EXPRESS REST API                  |
+|                                             |
+|  Tally Endpoints       Upload Endpoints     |
+|  /api/dashboard/*      /api/upload/*        |
+|  /api/sync/*           /api/upload/files    |
+|  /api/reports/*        /api/upload/pharma-* |
+|                        /api/upload/closing-*|
+|                                             |
+|  +---------------------------------------+  |
+|  |         DYNAMIC TB ENGINE             |  |
+|  |  buildLedgerGroupMap()                |  |
+|  |  buildPLGroupSets()                   |  |
+|  |  computePLFlow() / computeBSClosing() |  |
+|  +---------------------------------------+  |
+|                                             |
+|  +---------------------------------------+  |
+|  |         REPORT GENERATORS             |  |
+|  |  CFO Word (docx-generator.js)         |  |
+|  |  PDF / Excel (report-generator.js)    |  |
+|  +---------------------------------------+  |
++---------------------+-----------------------+
+                      |
+         +------------v-----------+
+         |    SQLite Database     |
+         |    (17 tables)         |
+         |                        |
+         |  Tally Data:           |
+         |    trial_balance       |
+         |    vouchers            |
+         |    account_groups      |
+         |    bills_outstanding   |
+         |    stock_summary       |
+         |                        |
+         |  Upload Data:          |
+         |    excel_data          |
+         |    uploaded_files      |
+         |                        |
+         |  System:               |
+         |    companies           |
+         |    app_settings        |
+         |    sync_log            |
+         +------------------------+
 ```
 
 ---
 
 ## API Reference
 
-All endpoints are prefixed with `/api`.
-
-### Status & Connection
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/api/status` | Tally connection & last sync status |
-| POST | `/api/tally/connect` | Test connection to Tally |
-| GET | `/api/tally/companies` | List companies open in Tally |
-
-### Sync Control
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| POST | `/api/sync/start` | Start data extraction (`companyName`, `fromDate`, `toDate`, `forceResync`) |
-| GET | `/api/sync/progress` | Poll sync progress (step, message, %) |
-| GET | `/api/sync/log` | Sync history log |
-
 ### Dashboard KPIs & Trends
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/api/dashboard/kpi` | GP, NP, Revenue, Expenses, Margins, Receivables, Payables, Cash & Bank |
-| GET | `/api/dashboard/monthly-trend` | Monthly Revenue, Expenses, GP, NP (TB-based) |
-| GET | `/api/dashboard/top-expenses` | Top 10 expense ledgers |
+| GET | `/api/dashboard/kpi` | All KPIs: GP, NP, Revenue, Cash, Margins |
+| GET | `/api/dashboard/monthly-trend` | Monthly Revenue vs Expenses (TB-based) |
+| GET | `/api/dashboard/top-revenue` | Top 10 revenue sources |
 | GET | `/api/dashboard/top-direct-expenses` | Top direct expense ledgers |
 | GET | `/api/dashboard/top-indirect-expenses` | Top indirect expense ledgers |
-| GET | `/api/dashboard/top-revenue` | Top 10 revenue sources |
 
 ### Drill-Down & Breakdown
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/api/dashboard/expense-categories` | Expense group breakdown |
-| GET | `/api/dashboard/revenue-categories` | Revenue group breakdown |
-| GET | `/api/dashboard/ledger-breakdown` | Drill-down by `classType` or `groupRoot` |
-| GET | `/api/dashboard/group-breakdown` | Hierarchical group drill-down with children |
-| GET | `/api/dashboard/item-monthly-trend` | Per-item/group YTD monthly trend |
+| GET | `/api/dashboard/group-breakdown` | Hierarchical group drill-down |
+| GET | `/api/dashboard/ledger-breakdown` | Drill-down by classType or groupRoot |
+| GET | `/api/dashboard/item-monthly-trend` | Per-item YTD monthly trend |
 
 ### Financial Statements
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | GET | `/api/dashboard/trial-balance` | Period trial balance |
-| GET | `/api/dashboard/receivable-ageing` | Debtor ageing by party |
-| GET | `/api/dashboard/payable-ageing` | Creditor ageing by party |
+| GET | `/api/dashboard/receivable-ageing` | Debtor ageing with day buckets |
+| GET | `/api/dashboard/payable-ageing` | Creditor ageing |
 | GET | `/api/dashboard/stock-summary` | Inventory valuation |
-| GET | `/api/dashboard/stock-item-ledger` | Stock item movement history |
-| POST | `/api/sync/stock-item-ledger` | On-demand stock item extraction |
 
-### Optional Modules
+### Excel Upload & Analytics
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/api/dashboard/gst-summary` | GST tax entries summary |
-| GET | `/api/dashboard/cost-centre-analysis` | Cost centre breakdown |
-| GET | `/api/dashboard/payroll-summary` | Payroll analysis |
+| POST | `/api/upload` | Upload Excel file with company/category/period |
+| GET | `/api/upload/files` | List uploaded files with metadata |
+| DELETE | `/api/upload/files/:id` | Delete an uploaded file |
+| GET | `/api/upload/pharma-analytics` | Drug/doctor revenue & profit analytics |
+| GET | `/api/upload/closing-stock-analytics` | Expiry, slow-moving, supplier analysis |
+| GET | `/api/upload/direct-income-analytics` | Branch/doctor income breakdowns |
 
-### Settings & Companies
+### Reports
 | Method | Endpoint | Description |
 |--------|----------|-------------|
+| GET | `/api/reports/download?format=docx` | CFO Insights Word report |
+| GET | `/api/reports/download?format=xlsx` | Excel report |
+| GET | `/api/reports/download?format=pdf` | PDF report |
+
+### Sync & Settings
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| POST | `/api/sync/start` | Start Tally data extraction |
+| GET | `/api/sync/progress` | Poll sync progress |
+| GET | `/api/status` | Tally connection status |
 | GET/POST | `/api/settings` | Read/write app settings |
 | GET | `/api/companies` | List synced companies |
-| GET/POST | `/api/companies/:id/modules` | Get/toggle optional modules per company |
 
 ---
 
-## npm Scripts
+## Tech Stack
 
-| Command | Description |
-|---------|-------------|
-| `npm start` | Start the server (port 3456) |
-| `npm run extract` | Run CLI extraction (headless) |
-| `npm run setup-db` | Initialize/reset the database |
+| Component | Technology |
+|-----------|-----------|
+| Backend | Node.js + Express |
+| Database | SQLite via better-sqlite3 (WAL mode) |
+| XML Parsing | fast-xml-parser |
+| Reports | docx (Word), pdfkit (PDF), exceljs (Excel) |
+| Frontend | Vanilla JS, Tailwind CSS (CDN) |
+| Charts | Chart.js v4 (CDN) |
+| File Upload | multer + xlsx parser |
+| Icons | Font Awesome (CDN) |
+
+---
+
+## Data Privacy
+
+All data stays on your local machine:
+- Local SQLite database (`data/tallyvision.db`)
+- No outbound internet connections
+- No cloud accounts or API keys required
+- Runs entirely offline after `npm install`
 
 ---
 
@@ -236,54 +481,7 @@ All endpoints are prefixed with `/api`.
 |---------|--------|
 | Tally Prime (Release 4+) | Fully supported |
 | Tally Prime Gold | Fully supported |
-| Tally ERP 9 | Basic support (untested edge cases) |
-
----
-
-## Troubleshooting
-
-### Tally connection fails
-- Ensure Tally is running with XML/HTTP server enabled (F12 > Enable ODBC Server = Yes)
-- Verify the port matches (default 9000)
-- Allow Tally's port in Windows Firewall if blocked
-
-### Sync takes too long
-- First sync extracts a full year — expect 2-5 minutes depending on company size
-- Subsequent syncs skip already-cached months (smart-skip)
-- Large companies (50,000+ vouchers) may take longer
-
-### KPI values don't match Tally
-- Ensure fiscal year dates in Settings match Tally's accounting period
-- Try a **Force Resync** (checkbox in Settings) to re-extract all data
-- Custom voucher types are captured automatically — no configuration needed
-
-### Dashboard shows empty charts
-- Complete a sync first — charts require data in the local database
-- Check the date range selector matches your fiscal period
-- Verify Tally's active period (F2 in Tally) covers the same date range
-
----
-
-## Tech Stack
-
-| Component | Technology |
-|-----------|-----------|
-| Backend | Node.js + Express |
-| Database | SQLite via better-sqlite3 |
-| XML Parsing | fast-xml-parser |
-| Frontend | Vanilla JS, Tailwind CSS (CDN) |
-| Charts | Chart.js v4 (CDN) |
-| Icons | Font Awesome (CDN) |
-
----
-
-## Data Privacy
-
-All data stays on your local machine. TallyVision:
-- Stores data in a local SQLite file (`data/tallyvision.db`)
-- Makes no outbound internet connections
-- Requires no cloud accounts or API keys
-- Runs entirely offline after `npm install`
+| Tally ERP 9 | Basic support |
 
 ---
 

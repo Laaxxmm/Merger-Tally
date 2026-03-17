@@ -1,180 +1,255 @@
 # TallyVision — Developer Handoff Document
 
-**Version:** 2.1.0 (v2.1.0 — FIX-23)
+**Version:** 3.0.0
 **Date:** March 2026
-**Repo:** https://github.com/Laaxxmm/Tally_Vision
-**Stack:** Node.js + Express, better-sqlite3, Chart.js, Tailwind CSS
+**Repo:** https://github.com/Laaxxmm/Merger-Tally
+**Stack:** Node.js + Express, better-sqlite3, Chart.js, Tailwind CSS, docx/pdfkit/exceljs
 **Dashboard:** http://localhost:3456
 **Tally Port:** 9000 (default)
+**Total Source:** ~9,400 lines across 8 files
 
 ---
 
-## 1. How It Works (End-to-End Flow)
+## 1. System Architecture (End-to-End)
 
 ```
-User clicks "Sync" in dashboard
-    |
-    v
-POST /api/sync/start { companyName, fromDate, toDate, forceResync }
-    |
-    v
-DataExtractor.runFullSync()
-    |-- extractChartOfAccounts()      1 request   → account_groups table
-    |-- extractLedgers()              1 request   → ledgers table
-    |-- extractTrialBalance()         12 requests → trial_balance table (monthly)
-    |-- extractVouchers()             12 requests → vouchers table (monthly, bare API)
-    |-- extractStockSummary()         4 requests  → stock_summary table (quarterly)
-    |-- extractBillsOutstanding()     2 requests  → bills_outstanding table (recv + pay)
-    |-- [optional] extractGstEntries()
-    |-- [optional] extractCostAllocations()
-    |-- [optional] extractPayroll()
-    |
-    v
-SQLite DB populated → REST API serves computed KPIs/charts → Dashboard renders
++-------------------+                    +--------------------+
+|   TALLY PRIME     |                    |   EXCEL FILES      |
+|   (ERP System)    |                    |  (User Uploads)    |
++--------+----------+                    +---------+----------+
+         |                                         |
+   XML/HTTP:9000                           POST /api/upload
+   UTF-16LE encoded                        (multer + xlsx)
+         |                                         |
+         v                                         v
++----------------------------------------------------------+
+|                  server.js (2,979 lines)                  |
+|                                                           |
+|   TALLY PIPELINE              UPLOAD PIPELINE             |
+|   +-----------------+         +---------------------+     |
+|   | DataExtractor   |         | Excel Parser        |     |
+|   | 12 monthly TB   |         | Revenue / Stock /   |     |
+|   | Bare Collection |         | Billing / Direct    |     |
+|   +---------+-------+         | Income categories   |     |
+|             |                 +----------+----------+     |
+|             v                            v                |
+|   +--------------------------------------------+         |
+|   |         SQLite Database (WAL)               |         |
+|   |  17 tables: trial_balance, vouchers,        |         |
+|   |  account_groups, excel_data, uploaded_files  |         |
+|   +--------------------------------------------+         |
+|             |                            |                |
+|   +---------v----------+   +-------------v-----------+    |
+|   | Dynamic TB Engine  |   | Upload Analytics        |    |
+|   | buildLedgerGroupMap|   | pharma-analytics        |    |
+|   | buildPLGroupSets   |   | closing-stock-analytics |    |
+|   | computePLFlow      |   | direct-income-analytics |    |
+|   +--------------------+   +-------------------------+    |
+|             |                            |                |
+|   +---------v----------------------------v-----------+    |
+|   |           REPORT GENERATORS                      |    |
+|   |  docx-generator.js  |  report-generator.js       |    |
+|   |  (Word DOCX 794 ln) |  (PDF+Excel 535 ln)        |    |
+|   +------------------------------------------------------+
+|                          |                                |
++--------------------------v--------------------------------+
+                           |
+              +------------v-----------+
+              |    dashboard.html      |
+              |    (3,539 lines SPA)   |
+              |    Chart.js + Tailwind |
+              +------------------------+
 ```
-
-**Total Tally requests per full sync:** ~32 (+ optional modules)
 
 ---
 
 ## 2. File-by-File Guide
 
-### `src/backend/server.js` (~1,117 lines)
-The Express REST API and the **Dynamic TB Engine**.
+### `src/backend/server.js` (2,979 lines)
 
-**Core engine functions (top of file):**
-- `buildLedgerGroupMap(companyId)` — Creates `Map<ledger_name, group_name>` from trial_balance. ~8ms. Used by all KPI and drill-down endpoints.
-- `buildPLGroupSets(companyId)` — Classifies all P&L groups into 4 sets using account_groups metadata:
-  - `directCredit` (PL + Credit + AffectsGrossProfit) = Sales, Direct Incomes
-  - `directDebit` (PL + Debit + AffectsGrossProfit) = Purchases, Direct Expenses
-  - `indirectCredit` (PL + Credit + !AffectsGrossProfit) = Indirect Incomes
-  - `indirectDebit` (PL + Debit + !AffectsGrossProfit) = Indirect Expenses
-- `getGroupTree(companyId, parentName)` — Recursive walker returning all descendant group names
-- `getTBSupplement(companyId, from, to)` — Monthly TB query with dedup (shortest period_to per period_from)
-- `computePLFlow(vouchersByLedger, lgMap, groupSet)` — Sums voucher amounts for ledgers matching a group set
-- `computeBSClosing(companyId, asOfDate, groupNames, balanceFilter, lgMap)` — TB opening + voucher movements for BS items
-- `getMonthlyVouchers(companyId, from, to)` — Aggregates voucher amounts by month+ledger
+The main Express API server. Contains **four major subsystems:**
 
-**KPI endpoint (`/api/dashboard/kpi`):**
-Uses a **hybrid TB + voucher** approach:
-1. Sum voucher flows per P&L group set
-2. Get TB supplement (monthly totals)
-3. For each TB row, compute `Math.max(0, tbAmount + voucherSum)` — the clamp prevents double-counting
-4. Sum debit/credit groups separately for GP and NP
+```
+server.js
++-- Tally Sync & Connection (~200 lines)
+|   POST /api/sync/start, GET /api/sync/progress, /api/status
+|
++-- Dynamic TB Engine (~400 lines)
+|   buildLedgerGroupMap(), buildPLGroupSets(), getGroupTree()
+|   computePLFlow(), computeBSClosing(), getTBSupplement()
+|
++-- Dashboard API Endpoints (~500 lines)
+|   /api/dashboard/kpi, /monthly-trend, /group-breakdown
+|   /trial-balance, /receivable-ageing, /payable-ageing
+|
++-- Multi-Company & Geographic Filtering (~200 lines)
+|   Company type/state/city/location filters on all endpoints
+|   buildCompanyFilter(), geographic P&L rollups
+|
++-- Excel Upload System (~600 lines)
+|   POST /api/upload (multer + xlsx parser)
+|   GET /api/upload/files, DELETE /api/upload/files/:id
+|   GET /api/upload/pharma-analytics
+|   GET /api/upload/closing-stock-analytics
+|   GET /api/upload/direct-income-analytics
+|
++-- CFO Report Data Builder (~500 lines)
+|   buildCFOInsightsData() - gathers all data for reports
+|   buildPharmaInsightsData() - pharma analytics for report
+|   buildClosingStockInsightsData() - stock analytics for report
+|   buildCFOActionItems() - auto-generated action items
+|   generateNarrativeBullets() - executive summary text
+|
++-- Report Download Endpoint (~100 lines)
+    GET /api/reports/download?format=docx|xlsx|pdf
+```
 
-**Monthly trend endpoint (`/api/dashboard/monthly-trend`):**
-Uses **TB data only** (not vouchers). Reason: Purchase vouchers lack `AllLedgerEntries` expansion in Tally's Collection API, so voucher-based Purchase amounts map to party names (BS groups) instead of P&L groups. TB is authoritative.
+**Key engine functions:**
+| Function | Purpose | Performance |
+|----------|---------|-------------|
+| `buildLedgerGroupMap(companyId)` | Maps ledger names to groups from TB | ~8ms |
+| `buildPLGroupSets(companyId)` | Classifies P&L groups into 4 sets | Uses account_groups metadata |
+| `getGroupTree(companyId, parent)` | Recursive group descendants | For drill-down navigation |
+| `computePLFlow()` | Sums voucher amounts for a P&L group set | Core KPI computation |
+| `computeBSClosing()` | TB opening + voucher movements for BS | Cash, Receivables, etc. |
+| `parseStockRow(row)` | Normalizes Excel stock data rows | Handles format variations |
+| `normalizeRevRow(row)` | Normalizes pharma billing rows | Handles clean/messy formats |
 
-**Group breakdown endpoint (`/api/dashboard/group-breakdown`):**
-Supports two modes:
-- `classType` param (revenue, directexp, indirectexp, indirectinc) — P&L drill-down
-- `groupRoot` param (Cash-in-Hand, Bank Accounts, etc.) — BS drill-down
+### `src/backend/docx-generator.js` (794 lines)
 
-Returns `{ children: [{ name, type: 'group'|'ledger', amount }] }` for hierarchical navigation.
+Word document generator for CFO Insights Report using the `docx` npm package.
 
-### `src/backend/tally-connector.js`
-TCP/XML communication with Tally.
+```
+docx-generator.js
++-- generateDocx(cfoData)          # Main entry, assembles all sections
++-- buildTitleSection()            # Report header with period/date
++-- buildExecutiveSummary()        # Section 1: KPIs + narrative bullets
++-- buildPLComparison()            # Section 2.1: P&L MoM/YoY table
++-- buildColumnarPL()              # Section 2.2: Geographic P&L
++-- buildRevenueConcentration()    # Section 2.3: Top revenue ledgers
++-- buildOpExTrend()               # Section 2.4: 6-month expense trend
++-- buildPharmaInsights()          # Section 2.5: Drug/doctor tables *NEW*
++-- buildStockHealth()             # Section 3: Full inventory section *NEW*
++-- buildCashPosition()            # Section 4.1: Cash & bank
++-- buildAgeingTable()             # Section 4.2/4.3: AR/AP ageing
++-- buildGSTSummary()              # Section 5.1: GST breakdown
++-- buildComplianceCalendar()      # Section 5.3: Upcoming deadlines
++-- buildActionItemsSection()      # Section 6: Priority action items *NEW*
+```
 
-- `ping()` — TCP socket check (fast, doesn't send XML)
-- `sendXML(xml)` — Sends UTF-16LE encoded XML, receives and parses response
-- `getCompanies()` — Fetches open companies from Tally
+**Dynamic section numbering:** Sections auto-renumber based on available data. If no closing stock data exists, Liquidity becomes Section 3 instead of 4.
 
-**Critical:** All requests/responses must be UTF-16LE encoded. Tally ignores or corrupts UTF-8.
+### `src/backend/report-generator.js` (535 lines)
 
-### `src/backend/extractors/xml-templates.js` (~213 lines)
-TDL XML templates for every Tally report.
+PDF and Excel report generators.
 
-| Template | Tally API Type | Notes |
-|----------|---------------|-------|
-| `list-masters` | Collection | Generic master list (Groups, Ledgers, etc.) |
-| `chart-of-accounts` | Collection | Group hierarchy with bs_pl, dr_cr, affects_gross_profit |
-| `trial-balance` | Data (Report) | Respects date ranges, monthly chunks |
-| `profit-loss` | Data (Report) | Kept for compat, not used in sync |
-| `balance-sheet` | Data (Report) | Kept for compat, not used in sync |
-| `daybook` | Collection | **Bare API** — no filters, no AllLedgerEntries in NATIVEMETHOD |
-| `stock-summary` | Collection | Quarterly chunks |
-| `cost-centres` | Collection | Optional module |
-| `cost-allocations` | Collection | WALK=CostCentreDetails |
-| `bills-outstanding` | Collection | WALK=BillAllocations with $$Age for overdue days |
-| `stock-item-ledger` | Collection | On-demand, single stock item |
+| Function | Output | Description |
+|----------|--------|-------------|
+| `generatePDF(cfoData)` | PDF buffer | CFO report as PDF using pdfkit |
+| `generateExcel(cfoData)` | XLSX buffer | P&L + KPIs as Excel using exceljs |
+| `fmtINR(value)` | String | Indian currency format (1,23,456.78) |
+| `fmtLakhs(value)` | String | Lakhs notation (12.34 L / 1.23 Cr) |
 
-### `src/backend/extractors/data-extractor.js` (~730 lines)
-Chunked extraction engine.
+### `src/backend/db/setup.js` (444 lines)
 
-**Key methods:**
-- `fetchReport(xml)` — Parses standard Tally report XML
-- `fetchVoucherCollection(xml)` — Parses voucher collection with AllLedgerEntries expansion. When no AllLedgerEntries present (Purchase vouchers), uses `partyName` as `ledgerName` fallback.
-- `generateMonthChunks(from, to)` — Splits FY into 12 monthly periods
-- `generateQuarterChunks(from, to)` — Splits FY into 4 quarterly periods
-- `extractVouchers()` — 12 monthly requests, bare Collection API, no per-type loop
-- `extractGstEntries()` — Fetches all vouchers monthly, filters GST types in JS
-- `extractPayroll()` — Fetches all vouchers monthly, filters `voucherType === 'Payroll'` in JS
-- `runFullSync()` — Orchestrator calling all extractors with progress callbacks
+SQLite schema with **17 tables** and **6 migrations**.
 
-### `src/backend/db/setup.js`
-SQLite schema with 14 tables and 3 migrations.
+```
+DATABASE TABLES
++-----------------------------------------------+
+| TALLY DATA (synced from Tally)                |
+|  account_groups    - CoA hierarchy + metadata |
+|  ledgers           - GL master list           |
+|  trial_balance     - Monthly period balances  |
+|  vouchers          - Transaction details      |
+|  stock_summary     - Quarterly inventory      |
+|  bills_outstanding - AR/AP with overdue days  |
+|  gst_entries       - GST tax breakdown        |
+|  cost_allocations  - Cost centre data         |
+|  payroll_entries   - Payroll data             |
++-----------------------------------------------+
+| UPLOAD DATA (from Excel files)                |
+|  excel_data        - Parsed Excel row data    |
+|  uploaded_files    - File metadata tracking   |
++-----------------------------------------------+
+| SYSTEM TABLES                                 |
+|  companies         - Company profiles + config|
+|  app_settings      - Key-value config store   |
+|  sync_log          - Sync audit trail         |
+|  sync_months       - Tracks synced periods    |
+|  licenses          - License stub (unused)    |
+|  migrations        - Schema version tracking  |
++-----------------------------------------------+
+```
 
-**Key tables:**
-| Table | Extraction | Notes |
-|-------|-----------|-------|
-| `account_groups` | 1 request | CoA hierarchy with classification metadata |
-| `ledgers` | 1 request | GL master list |
-| `trial_balance` | 12 monthly | UNIQUE per company+period+ledger |
-| `vouchers` | 12 monthly | Indexed by company+date+ledger |
-| `stock_summary` | 4 quarterly | Opening/closing qty and value |
-| `bills_outstanding` | 2 requests | Receivable + Payable with overdue days |
+**Key table: `excel_data`**
+```sql
+CREATE TABLE excel_data (
+    id INTEGER PRIMARY KEY,
+    company_id INTEGER,
+    category TEXT,        -- 'revenue', 'closing_stock', 'direct_income'
+    period_month TEXT,    -- '2026-02'
+    row_data TEXT,        -- JSON blob of parsed Excel row
+    file_id TEXT,         -- Links to uploaded_files
+    created_at TEXT
+)
+```
 
-**Migrations:**
-- M1: Added indexes on vouchers
-- M2: Added sync_log table
-- M3: Added `sync_modules` column to companies
+### `src/backend/extractors/data-extractor.js` (730 lines)
 
-### `src/frontend/dashboard.html` (~1,475 lines)
-Single-page application. Vanilla JS, no framework.
+Chunked extraction engine for Tally data.
 
-**Layout sections:**
-1. **Header** — Company selector, connection status, date range, settings button
-2. **KPI Grid** — Dynamic cards generated from API response
-3. **Charts Row** — 3-column: Top Revenue, Top Direct Exp, Top Indirect Exp (doughnut charts)
-4. **YTD Trend** — Full-width bar chart (Revenue vs Expenses with GP/NP lines)
-5. **Analysis Overlay** — Opens on KPI/chart click, shows pie + table + breadcrumb navigation
-6. **Settings Modal** — Tally config, fiscal dates, company selection, module toggles, force resync
-7. **Sync Progress Bar** — Hidden until sync starts, polls every 1-2s
+```
+Extraction Flow:
+  extractChartOfAccounts()  --> 1 request   --> account_groups
+  extractLedgers()          --> 1 request   --> ledgers
+  extractTrialBalance()     --> 12 requests --> trial_balance (monthly)
+  extractVouchers()         --> 12 requests --> vouchers (monthly, bare API)
+  extractStockSummary()     --> 4 requests  --> stock_summary (quarterly)
+  extractBillsOutstanding() --> 2 requests  --> bills_outstanding
+  [optional] extractGstEntries()    --> 12 requests
+  [optional] extractCostAllocations() --> 1 request
+  [optional] extractPayroll()       --> 12 requests
 
-**Chart management:**
-- All charts stored in `charts = {}` object
-- `destroyChart(key)` helper prevents canvas reuse errors
-- Click handlers route to drill-down analysis
+  Total: ~32 requests per full sync (+ optional modules)
+```
+
+### `src/frontend/dashboard.html` (3,539 lines)
+
+Single-page application with no framework.
+
+```
+Dashboard Sections:
++-- Header Bar (company filters, date range, connection status)
++-- KPI Grid (12 dynamic cards with click-through)
++-- Charts Row (3 doughnut charts)
++-- YTD Monthly Trend (bar + line chart)
++-- Tally Data Grid (Trial Balance, Ageing, Stock views)
++-- Analysis Overlay (pie + table + breadcrumb drill-down)
++-- Closing Stock Supplementary (6 KPI cards + 4 charts + 2 tables)
++-- Pharma Analytics Supplementary (charts + tables)
++-- File Manager Modal (drag-drop upload, file listing)
++-- Settings Modal (Tally config, sync controls)
++-- Report Download Controls
+```
 
 ---
 
-## 3. Database Schema Detail
+## 3. Multi-Company & Geographic System
 
-```sql
--- Core financial data
-trial_balance    UNIQUE(company_id, period_from, period_to, ledger_name)
-vouchers         UNIQUE INDEX(company_id, date, voucher_type, voucher_number, ledger_name, amount)
-
--- Master data
-account_groups   (company_id, group_name, group_parent, bs_pl, dr_cr, affects_gross_profit)
-ledgers          (company_id, name, group_name)
-
--- Reports
-stock_summary    (company_id, period_from, period_to, item_name, ...)
-bills_outstanding (company_id, date, bill_date, party_name, outstanding_amount, overdue_days)
-
--- Optional modules
-gst_entries      (company_id, date, voucher_number, party_name, igst, cgst, sgst)
-cost_allocations (company_id, date, ledger_name, cost_centre, amount)
-payroll_entries   (company_id, date, employee_name, pay_head, amount)
-
--- System
-app_settings     (key, value) — tally_host, tally_port, fiscal_from, fiscal_to, etc.
-sync_log         (company_id, module, status, records_count, errors)
-companies        (name, sync_modules JSON)
 ```
+Company Structure:
+  company_type    = "Tally" | "Connected"
+  company_state   = "Tamil Nadu" | "Karnataka" | "Telangana" | ...
+  company_city    = "Chennai" | "Bangalore" | "Hyderabad" | ...
+  company_location = "T Nagar" | "Koramangala" | "Jubilee Hills" | ...
 
-**WAL mode** enabled for concurrent read/write performance.
+Filter Cascade:
+  Type --> State --> City --> Location
+
+  "All" at any level includes everything below it.
+  KPIs, charts, and reports aggregate across selected companies.
+```
 
 ---
 
@@ -182,148 +257,118 @@ companies        (name, sync_modules JSON)
 
 ```
                                           Sign in DB
-Revenue (Sales Accounts)               =  credit (positive cr - dr)
+Revenue (Sales Accounts)               =  credit (positive)
 Direct Incomes                         =  credit
-Purchases                              =  debit  (negative, dr - cr)
+Purchases                              =  debit  (negative)
 Direct Expenses                        =  debit
 
 Gross Profit  = Revenue + Direct Incomes + Purchases + Direct Expenses
-              = allDCFlow + allDDFlow
-              (allDD is already negative, so addition = subtraction)
-
-Indirect Incomes                       =  credit
-Indirect Expenses                      =  debit
-
 Net Profit    = Gross Profit + Indirect Incomes + Indirect Expenses
-              = GP + allICFlow + allIDFlow
+
+Group Classification (buildPLGroupSets):
+  account_groups WHERE bs_pl = 'PL'
+  +-- dr_cr='C' + affects_gross_profit='Y' --> directCredit  (Revenue, Direct Income)
+  +-- dr_cr='D' + affects_gross_profit='Y' --> directDebit   (Purchases, Direct Expenses)
+  +-- dr_cr='C' + affects_gross_profit='N' --> indirectCredit (Indirect Income)
+  +-- dr_cr='D' + affects_gross_profit='N' --> indirectDebit  (Indirect Expenses)
 ```
 
-**Group classification logic** (`buildPLGroupSets`):
-- Reads `account_groups` where `bs_pl = 'PL'`
-- `dr_cr = 'C'` + `affects_gross_profit = 'Y'` → directCredit
-- `dr_cr = 'D'` + `affects_gross_profit = 'Y'` → directDebit
-- `dr_cr = 'C'` + `affects_gross_profit = 'N'` → indirectCredit
-- `dr_cr = 'D'` + `affects_gross_profit = 'N'` → indirectDebit
-- Each set includes all recursive child groups via `getGroupTree()`
+---
+
+## 5. Critical Tally API Behaviors
+
+| # | Behavior | Impact | Workaround |
+|---|----------|--------|-----------|
+| 1 | Collection API ignores `SVFROMDATE/SVTODATE` | Returns all-period data | Post-filter in JS by date |
+| 2 | Purchase vouchers lack `AllLedgerEntries` expansion | Party names (BS) instead of P&L groups | Use TB data for Purchase amounts |
+| 3 | SYSTEM Formulae crash certain companies | "Bad formula!" error | Bare Collection API (no filters) |
+| 4 | UTF-16LE encoding mandatory | UTF-8 silently ignored | All requests/responses in UTF-16LE |
+| 5 | Tally is single-threaded | HTTP blocks during exports | Suppress "offline" badge during sync |
 
 ---
 
-## 5. Critical Tally API Behaviors (Must Know)
+## 6. Excel Upload Data Formats
 
-### 1. Collection API ignores date ranges
-`SVFROMDATE`/`SVTODATE` in `TYPE=Collection` requests are **completely ignored** by Tally. It always returns data for the currently-active UI period. Vouchers are post-filtered in JS by date.
+### Pharma Revenue (category: `revenue`)
+Two formats handled automatically:
 
-### 2. Purchase vouchers lack AllLedgerEntries
-When `AllLedgerEntries` is NOT in NATIVEMETHOD, Tally still auto-expands it for most voucher types (Sales: ~10.9 rows/voucher, Payment: ~2.1, Journal: ~2.0, Receipt: ~2.0) **BUT NOT for Purchase** (1.0 rows/voucher). Purchase vouchers return only the voucher-level Amount with PartyLedgerName.
+**Clean format** (Bangalore/Chennai):
+```
+Bill No | Bill Date | Drug Name | Drug Mfg | Doctor Name | Qty | MRP | Amount | Cost | Profit
+```
 
-**Impact:** Voucher-based P&L calculations miss Purchase amounts because party names map to Sundry Creditors (BS group). Solution: Use TB data for anything Purchase-dependent (monthly trend, KPI top-up).
+**Messy format** (Hyderabad):
+```
+Bill Date | Bill No | ... | Drug Name | Drug Mfg | HSN | Batch | Expiry | Pack | Qty | Free | Gross | Disc | Tax | Net
+```
 
-### 3. SYSTEM Formulae can crash Tally
-`NOT $IsCancelled`, `NOT $IsOptional`, `$VoucherTypeName = "X"` filters in TDL cause "Bad formula!" crash for certain Tally companies. The bare Collection API approach (no filters at all) works universally.
+### Closing Stock (category: `closing_stock`)
+```
+Product Name | Manufacturer | Stockist | Batch | Expiry | Received | Qty | MRP Amount | Purchase Amount
+```
 
-### 4. UTF-16LE encoding is mandatory
-Both request and response must use UTF-16LE. UTF-8 requests are silently ignored or return garbled data.
+**Point-in-time snapshot:** Only the latest month's data is used for KPIs/charts. Monthly comparison processes each month independently.
 
-### 5. Tally is single-threaded
-During large XML exports, Tally's HTTP server blocks. Status pings will timeout, showing a false "Tally Offline" state during sync.
+### Direct Income (category: `direct_income`)
+```
+Doctor Name | Amount | Date | ...
+```
 
 ---
 
-## 6. Version History
+## 7. CFO Report Generation Pipeline
+
+```
+GET /api/reports/download?format=docx&fromDate=...&toDate=...&companyIds=...
+    |
+    v
+buildCFOInsightsData()
+    |-- Fetch KPIs (current, prior month, YTD)
+    |-- Fetch P&L comparison data
+    |-- Fetch geographic P&L breakdown
+    |-- Fetch revenue concentration
+    |-- Fetch operating expense trends (6 months)
+    |-- Fetch AR/AP ageing
+    |-- Fetch GST summary
+    |-- buildPharmaInsightsData()     <-- From excel_data
+    |-- buildClosingStockInsightsData() <-- From excel_data
+    |-- buildCFOActionItems()          <-- Auto-generated flags
+    |-- generateNarrativeBullets()     <-- Executive summary text
+    |
+    v
+generateDocx(cfoData)  -->  Word buffer  -->  HTTP download
+```
+
+---
+
+## 8. Version History
+
+### v3.0.0 — March 2026 (Current)
+- **Supplementary Excel Upload System** — File Manager with drag-drop, category management
+- **Closing Stock Analysis Dashboard** — Expiry risk, slow-moving, supplier concentration
+- **Pharma Sales Analytics** — Drug/doctor revenue/profit breakdowns
+- **Direct Income Analytics** — Healthplix/clinic revenue parsing
+- **Enhanced CFO Report (DOCX)** — 6 sections with pharma, inventory, action items
+- **Dynamic section numbering** in reports (adapts to available data)
+- **Multi-company geographic filters** (Type/State/City/Location)
+- **KPI card improvements** — Chevron arrows, click-through to supplementary views
+- **Chart x-axis decimal removal**
+- Database: `excel_data` + `uploaded_files` tables, 3 new migrations
 
 ### v2.1.0 (FIX-23) — March 2026
-- Bare Collection API for vouchers (no SYSTEM Formulae, no AllLedgerEntries in NATIVEMETHOD)
-- 12 monthly requests per sync (all voucher types per request)
-- TB-based monthly trend (fixes understated Purchase/Direct Expenses)
-- GST/Payroll extractors: fetch-all-then-filter-in-JS pattern
-- Stock-item-ledger: removed broken filter definitions
+- Bare Collection API for vouchers (crash-proof)
+- TB-based monthly trend (fixes Purchase understating)
+- 12 monthly requests per sync
+- GST/Payroll: fetch-all-then-filter pattern
 
 ### v2.0.0 — March 2026
-- Dynamic TB engine (in-memory ledger-group maps, no SQL JOINs)
+- Dynamic TB engine (in-memory, no SQL JOINs)
 - Redesigned dashboard with doughnut charts
 - GP/NP analysis with drill-down
-- buildPLGroupSets for automatic P&L classification
-- Monthly TB chunks (FIX-20)
-- Hybrid TB + voucher KPI computation (FIX-19)
-- Per-company optional module toggles
-- Force Resync UI
+- Hybrid TB + voucher KPI computation
 
 ### v1.0.0 — March 2026
-- Initial release
-- Basic extraction engine
-- Dashboard with bar/pie charts
-- Trial balance, ageing, stock summary views
-
-### Fix Log (v1.x)
-| Fix | Description |
-|-----|-------------|
-| FIX-1 | DB moved from C: to `D:\Tally\TallyVision\data\` |
-| FIX-2 | Duplicate voucher dedup + UNIQUE INDEX |
-| FIX-3 | `return` inside `db.transaction` loop dropping vouchers |
-| FIX-4 | Smart incremental sync (skip cached months) |
-| FIX-5 | `forceResync` flag |
-| FIX-6/7 | `parseNumber()` negative sign on `(1234.56)` format |
-| FIX-8 | Added AllInventoryEntries (later removed in FIX-15) |
-| FIX-9 | Bills Outstanding rewritten with BillAllocations WALK |
-| FIX-10 | Dashboard freeze (30s Tally timeout blocking HTTP) |
-| FIX-11 | Voucher sync infinite loop (NULL sync_month) |
-| FIX-12 | Reverted broken date-filter experiments |
-| FIX-13 | 96 Tally requests reduced to 8 (fetch-once-per-type) |
-| FIX-14 | Sync timeout raised to 300s |
-| FIX-15 | Removed AllInventoryEntries (20-50MB XML for pharma) |
-| FIX-16 | Custom group classification via account_groups metadata |
-| FIX-17 | Bills outstanding WALK=BillAllocations pattern |
-| FIX-18 | buildPLGroupSets for all custom P&L groups |
-| FIX-19 | Hybrid TB + voucher KPI computation |
-| FIX-20 | Monthly TB chunks with force resync |
-| FIX-23 | Bare Collection API, TB-based monthly trend |
-
----
-
-## 7. Known Issues & Limitations
-
-| # | Issue | Severity | Notes |
-|---|-------|----------|-------|
-| 1 | "Tally Offline" badge during sync | Low | Tally's HTTP server is single-threaded, can't respond to pings during sync. Suppress badge when `syncInProgress = true`. |
-| 2 | Sync requires correct Tally period | Medium | User must press F2 in Tally to set correct FY. Add detection via `##SVCurrentDate`. |
-| 3 | No zero-voucher warning | High | If Tally period mismatches, 0 vouchers inserted with no error. Add post-sync validation. |
-| 4 | No dashboard authentication | Medium | `dashboard_password` setting exists but isn't enforced. Any LAN user can access. |
-| 5 | Auto-sync not implemented | Medium | `node-cron` in dependencies, `auto_sync` setting exists, but no scheduled job. |
-| 6 | License table is a stub | Low | Schema exists but no enforcement logic. |
-| 7 | Purchase vouchers lack ledger detail | Info | By design (Tally API limitation). TB data used as workaround. |
-| 8 | cost-allocations TDL untested | Low | Uses WALK=CostCentreDetails — field names may differ in some Tally versions. |
-
----
-
-## 8. Roadmap / What to Build Next
-
-### Priority 1 — Reliability
-- [ ] Post-sync validation: warn if 0 vouchers inserted for active months
-- [ ] Detect Tally's active period before sync and warn on mismatch
-- [ ] Suppress "Tally Offline" badge during active sync
-- [ ] Console logging for all sync steps (currently only vouchers log)
-
-### Priority 2 — Core Features
-- [ ] Auto-sync scheduler using node-cron + existing `auto_sync` setting
-- [ ] Multi-FY navigation (sync and view multiple financial years)
-- [ ] Export dashboard to Excel/PDF
-- [ ] Dashboard password protection
-- [ ] LAN access toggle (bind to 0.0.0.0 when enabled)
-
-### Priority 3 — Analytics
-- [ ] YTD trend chart in analysis overlay (plan exists, implementation pending)
-- [ ] Interactive drill-down: click pie segment → show that item's monthly trend
-- [ ] Party-wise ledger statement (select party → see all transactions)
-- [ ] Budget vs Actual (if budget data exists in Tally)
-- [ ] Multi-company comparison dashboard
-- [ ] GST report (GSTR-1/3B style) from extracted data
-
-### Priority 4 — Infrastructure
-- [ ] Error boundaries in dashboard (API failures show blank tiles)
-- [ ] Sync history UI (show sync_log in readable format)
-- [ ] DB backup utility (one-click backup)
-- [ ] Installer / setup wizard (replace install.bat)
-- [ ] Tally ERP 9 edge case testing
+- Initial release with basic extraction and dashboard
 
 ---
 
@@ -334,26 +379,27 @@ During large XML exports, Tally's HTTP server blocks. Status pings will timeout,
 | Tally host | `localhost` | `app_settings.tally_host` |
 | Tally port | `9000` | `app_settings.tally_port` |
 | Dashboard port | `3456` | `app_settings.dashboard_port` |
-| DB path | `D:\Tally\TallyVision\data\tallyvision.db` | `setup.js` or `TALLYVISION_DATA` env var |
-| Auto sync | stored but not enforced | `app_settings.auto_sync` |
-| Sync interval | 60 min (stored, not enforced) | `app_settings.sync_interval_minutes` |
-| LAN access | `false` | `app_settings.lan_access` |
-| Password | empty (disabled) | `app_settings.dashboard_password` |
+| DB path | `data/tallyvision.db` | `setup.js` |
+| Upload dir | `data/uploads/` | `server.js` (multer config) |
 
 ---
 
 ## 10. Dependencies
 
-| Package | Version | Purpose |
-|---------|---------|---------|
-| `express` | ^4.21.0 | HTTP server + REST API |
-| `better-sqlite3` | ^11.0.0 | Synchronous SQLite (fast, no async overhead) |
-| `fast-xml-parser` | ^5.3.5 | Parse Tally's XML responses |
-| `cors` | ^2.8.5 | Cross-origin requests |
-| `node-cron` | ^3.0.3 | Scheduled sync (imported but not yet used) |
-| `uuid` | ^10.0.0 | Imported but not yet used |
+| Package | Purpose |
+|---------|---------|
+| `express` | HTTP server + REST API |
+| `better-sqlite3` | Synchronous SQLite |
+| `fast-xml-parser` | Tally XML parsing |
+| `cors` | Cross-origin requests |
+| `multer` | File upload handling |
+| `xlsx` | Excel file parsing |
+| `docx` | Word document generation |
+| `pdfkit` | PDF generation |
+| `exceljs` | Excel report generation |
+| `node-cron` | Scheduled sync (imported, not yet active) |
 
-**Frontend (CDN, no npm):** Chart.js v4, Tailwind CSS, Font Awesome
+**Frontend (CDN):** Chart.js v4, Tailwind CSS, Font Awesome
 
 ---
 
@@ -362,37 +408,22 @@ During large XML exports, Tally's HTTP server blocks. Status pings will timeout,
 ### Running locally
 ```bash
 npm start                    # Start server on port 3456
-# OR
 node src/backend/server.js   # Same thing
 ```
 
-### Testing extraction manually
-```bash
-npm run extract -- --company "Company Name" --from 2025-04-01 --to 2026-03-31
-```
+### Adding a new upload category
+1. Add category constant in `server.js` POST `/api/upload` handler
+2. Add row parser for the new Excel format
+3. Add analytics endpoint (e.g., `/api/upload/new-category-analytics`)
+4. Add section builder in `docx-generator.js` if needed for CFO report
+5. Wire into `buildCFOInsightsData()` and `generateDocx()` children array
 
-### Inspecting the database
-```bash
-# Use any SQLite viewer, or:
-node -e "const db = require('better-sqlite3')('data/tallyvision.db'); console.log(db.prepare('SELECT COUNT(*) as c FROM vouchers').get())"
-```
-
-### Adding a new API endpoint
-1. Add the route in `server.js` after existing similar endpoints
-2. Use `buildLedgerGroupMap()` and `buildPLGroupSets()` for any P&L computation
-3. Use `getTBSupplement()` for TB-based calculations
-4. Return JSON with `res.json()`
-
-### Adding a new extraction module
-1. Add the XML template in `xml-templates.js`
-2. Add the extraction method in `data-extractor.js`
-3. Add the DB table in `setup.js` (with migration if table doesn't exist)
-4. Call the new method from `runFullSync()` (conditionally, if it's an optional module)
-5. Add the API endpoint in `server.js`
-
-### Debugging Tally XML
-Set a breakpoint or `console.log` in `tally-connector.js` `sendXML()` to see raw XML request/response. Tally errors typically manifest as empty responses or XML with `<LINEERROR>` tags.
+### Adding a new CFO report section
+1. Create `buildNewSection(data, sectionNumber)` in `docx-generator.js`
+2. Add data gatherer in `buildCFOInsightsData()` in `server.js`
+3. Wire into `generateDocx()` children array with dynamic numbering
+4. Update section counter variables (`sn`, `nextSn`, etc.)
 
 ---
 
-*Document generated: March 2026 — covers v1.0.0 through v2.1.0 (FIX-1 through FIX-23)*
+*Document generated: March 2026 — covers v1.0.0 through v3.0.0*
