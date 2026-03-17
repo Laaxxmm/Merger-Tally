@@ -6,7 +6,10 @@
 const express = require('express');
 const cors = require('cors');
 const path = require('path');
-const { initDatabase, getDbPath } = require('./db/setup');
+const fs = require('fs');
+const multer = require('multer');
+const { v4: uuidv4 } = require('uuid');
+const { initDatabase, getDbPath, DB_DIR } = require('./db/setup');
 const { TallyConnector } = require('./tally-connector');
 const { DataExtractor } = require('./extractors/data-extractor');
 
@@ -22,6 +25,21 @@ app.get('/', (req, res) => {
 
 // Initialize database
 const db = initDatabase();
+
+// File upload setup
+const UPLOAD_DIR = path.join(DB_DIR, 'uploads');
+if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+const uploadTemp = path.join(UPLOAD_DIR, '_temp');
+if (!fs.existsSync(uploadTemp)) fs.mkdirSync(uploadTemp, { recursive: true });
+const upload = multer({
+    dest: uploadTemp,
+    limits: { fileSize: 10 * 1024 * 1024 },
+    fileFilter: (req, file, cb) => {
+        const ext = path.extname(file.originalname).toLowerCase();
+        if (['.xlsx', '.xls'].includes(ext)) cb(null, true);
+        else cb(new Error('Only .xlsx and .xls files are allowed'));
+    }
+});
 
 // State
 let syncInProgress = false;
@@ -319,16 +337,22 @@ function computeBSClosing(ids, asOfDate, groupNames, balanceFilter, lgMap) {
  * Get top ledgers by amount for specific groups (for bar charts)
  */
 function getTopLedgers(vouchersByLedger, lgMap, groupSet, limit, negate) {
-    const results = [];
+    // Aggregate across companies by exact ledger_name + same group
+    const merged = {};
     for (const row of vouchersByLedger) {
         const grp = lgMap[`${row.company_id}|${row.ledger_name}`];
         if (grp && groupSet.has(grp)) {
             const val = negate ? -row.total : row.total;
             if (val > 0) {
-                results.push({ ledger_name: row.ledger_name, group_name: grp, total: val });
+                const key = `${grp}||${row.ledger_name}`;
+                if (!merged[key]) {
+                    merged[key] = { ledger_name: row.ledger_name, group_name: grp, total: 0 };
+                }
+                merged[key].total += val;
             }
         }
     }
+    const results = Object.values(merged);
     results.sort((a, b) => b.total - a.total);
     return results.slice(0, limit || 10);
 }
@@ -1272,7 +1296,7 @@ app.get('/api/dashboard/stock-item-ledger', (req, res) => {
 });
 
 // ===== REPORT DOWNLOAD =====
-const { generatePDF, generateExcel, fmtINR } = require('./report-generator');
+const { generatePDF, generateExcel, fmtINR, fmtLakhs } = require('./report-generator');
 const { generateDocx } = require('./docx-generator');
 
 const PL_LINES = [
@@ -1510,7 +1534,7 @@ function pctChange(current, prior) {
     return ((current - prior) / Math.abs(prior)) * 100;
 }
 
-function generateNarrativeBullets(cur, prior, ytd, arAgeing) {
+function generateNarrativeBullets(cur, prior, ytd, arAgeing, closingStockInsights, pharmaInsights) {
     const bullets = [];
     const revChange = pctChange(cur.revenue, prior.revenue);
     const dir = revChange >= 0 ? 'grew' : 'declined';
@@ -1531,7 +1555,337 @@ function generateNarrativeBullets(cur, prior, ytd, arAgeing) {
         const pct90 = totalAR > 0 ? (over90 / totalAR * 100).toFixed(0) : 0;
         bullets.push(`Outstanding receivables at ${fmtINR(totalAR)} with ${pct90}% beyond 90 days.`);
     }
+
+    // Supplementary data bullets
+    if (closingStockInsights) {
+        const k = closingStockInsights.kpis;
+        bullets.push(`Closing stock valued at ${fmtLakhs(k.totalStockValue)} L (MRP) with ${k.marginPct}% margin over purchase cost.`);
+        if (k.expiredBatchCount > 0) {
+            bullets.push(`Expired stock alert: ${fmtLakhs(k.expiredStockValue)} L across ${k.expiredBatchCount} batches — write-off review recommended.`);
+        }
+        if (k.nearExpiryBatchCount > 0) {
+            bullets.push(`Near-expiry warning: ${fmtLakhs(k.nearExpiryStockValue)} L in stock expiring within 3 months (${k.nearExpiryBatchCount} batches).`);
+        }
+    }
+
+    if (pharmaInsights) {
+        const p = pharmaInsights.kpis;
+        bullets.push(`Pharma sales: ${fmtLakhs(p.totalSalesAmount)} L across ${p.uniqueBills.toLocaleString('en-IN')} bills (avg bill value: ${fmtINR(p.avgBillValue)}).`);
+    }
+
     return bullets;
+}
+
+// ── Supplementary Data Helpers for CFO Report ──
+
+function buildPharmaInsightsData(companyIds, from, to) {
+    const periodMonths = [];
+    const startD = new Date(from + 'T00:00:00');
+    const endD = new Date(to + 'T00:00:00');
+    let cur = new Date(startD.getFullYear(), startD.getMonth(), 1);
+    while (cur <= endD) {
+        periodMonths.push(`${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, '0')}`);
+        cur.setMonth(cur.getMonth() + 1);
+    }
+    if (!periodMonths.length) return null;
+
+    const monthPh = periodMonths.map(() => '?').join(',');
+    let q, params;
+    if (companyIds && companyIds.length) {
+        const cPh = companyIds.map(() => '?').join(',');
+        q = `SELECT period_month, row_data FROM excel_data WHERE category = 'revenue' AND period_month IN (${monthPh}) AND (company_id IN (${cPh}) OR company_id IS NULL)`;
+        params = [...periodMonths, ...companyIds];
+    } else {
+        q = `SELECT period_month, row_data FROM excel_data WHERE category = 'revenue' AND period_month IN (${monthPh})`;
+        params = [...periodMonths];
+    }
+    const rawRows = db.prepare(q).all(...params);
+    if (!rawRows.length) return null;
+
+    const num = (v) => {
+        if (v === null || v === undefined || v === '') return 0;
+        if (typeof v === 'number') return v;
+        if (typeof v === 'object' && v.formula) return Number(v.result) || 0;
+        return Number(v) || 0;
+    };
+
+    function normalizePharmaRow(row) {
+        if ('Sales Amount' in row) {
+            return {
+                drugName: String(row['Drug Name'] || ''),
+                qty: num(row['Qty']),
+                salesAmount: num(row['Sales Amount']),
+                purchaseAmount: num(row['Purchase Amount']),
+                referredBy: (row['Referred by'] || '').toString().trim(),
+                billNo: String(row['Bill No'] || '')
+            };
+        }
+        if ('col_3' in row && typeof row.col_9 === 'number') {
+            const keys = Object.keys(row);
+            return {
+                drugName: String(row.col_3 || ''),
+                qty: num(row.col_6),
+                salesAmount: num(row.col_9),
+                purchaseAmount: num(row.col_13),
+                referredBy: '',
+                billNo: String(row[keys[0]] || '')
+            };
+        }
+        return null;
+    }
+
+    let totalSalesAmount = 0, totalPurchaseAmount = 0, totalQty = 0;
+    const billSet = new Set();
+    const drugRevMap = {};
+    const drugProfMap = {};
+    const docMap = {};
+
+    for (const raw of rawRows) {
+        const row = JSON.parse(raw.row_data);
+        const n = normalizePharmaRow(row);
+        if (!n || !n.drugName || n.salesAmount === 0) continue;
+
+        totalSalesAmount += n.salesAmount;
+        totalPurchaseAmount += n.purchaseAmount;
+        totalQty += n.qty;
+        if (n.billNo) billSet.add(n.billNo);
+
+        // Drug revenue
+        if (!drugRevMap[n.drugName]) drugRevMap[n.drugName] = { total: 0, qty: 0 };
+        drugRevMap[n.drugName].total += n.salesAmount;
+        drugRevMap[n.drugName].qty += n.qty;
+
+        // Drug profit
+        const profit = n.salesAmount - n.purchaseAmount;
+        if (!drugProfMap[n.drugName]) drugProfMap[n.drugName] = { profit: 0, sales: 0, purchase: 0 };
+        drugProfMap[n.drugName].profit += profit;
+        drugProfMap[n.drugName].sales += n.salesAmount;
+        drugProfMap[n.drugName].purchase += n.purchaseAmount;
+
+        // Doctor
+        if (n.referredBy) {
+            if (!docMap[n.referredBy]) docMap[n.referredBy] = { total: 0, billCount: 0 };
+            docMap[n.referredBy].total += n.salesAmount;
+            docMap[n.referredBy].billCount++;
+        }
+    }
+
+    const computedGrossProfit = totalSalesAmount - totalPurchaseAmount;
+    const profitMarginPct = totalSalesAmount > 0 ? (computedGrossProfit / totalSalesAmount * 100) : 0;
+    const uniqueBills = billSet.size;
+    const avgBillValue = uniqueBills > 0 ? Math.round(totalSalesAmount / uniqueBills) : 0;
+
+    const topDrugsByRevenue = Object.entries(drugRevMap)
+        .map(([name, v]) => ({ name, ...v }))
+        .sort((a, b) => b.total - a.total)
+        .slice(0, 10);
+
+    const topDrugsByProfit = Object.entries(drugProfMap)
+        .map(([name, v]) => ({ name, ...v, marginPct: v.sales > 0 ? (v.profit / v.sales * 100) : 0 }))
+        .sort((a, b) => b.profit - a.profit)
+        .slice(0, 10);
+
+    const doctorRevenue = Object.entries(docMap)
+        .map(([name, v]) => ({ name, ...v }))
+        .sort((a, b) => b.total - a.total)
+        .slice(0, 5);
+
+    return {
+        kpis: {
+            totalSalesAmount: Math.round(totalSalesAmount),
+            computedGrossProfit: Math.round(computedGrossProfit),
+            profitMarginPct: Math.round(profitMarginPct * 10) / 10,
+            totalQtySold: totalQty,
+            uniqueBills,
+            avgBillValue
+        },
+        topDrugsByRevenue,
+        topDrugsByProfit,
+        doctorRevenue
+    };
+}
+
+function buildClosingStockInsightsData(companyIds, from, to) {
+    const periodMonths = [];
+    const startD = new Date(from + 'T00:00:00');
+    const endD = new Date(to + 'T00:00:00');
+    let cur = new Date(startD.getFullYear(), startD.getMonth(), 1);
+    while (cur <= endD) {
+        periodMonths.push(`${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, '0')}`);
+        cur.setMonth(cur.getMonth() + 1);
+    }
+    if (!periodMonths.length) return null;
+
+    const monthPh = periodMonths.map(() => '?').join(',');
+    let q, params;
+    if (companyIds && companyIds.length) {
+        const cPh = companyIds.map(() => '?').join(',');
+        q = `SELECT period_month, row_data FROM excel_data WHERE category = 'closing_stock' AND period_month IN (${monthPh}) AND (company_id IN (${cPh}) OR company_id IS NULL)`;
+        params = [...periodMonths, ...companyIds];
+    } else {
+        q = `SELECT period_month, row_data FROM excel_data WHERE category = 'closing_stock' AND period_month IN (${monthPh})`;
+        params = [...periodMonths];
+    }
+    const rawRows = db.prepare(q).all(...params);
+    if (!rawRows.length) return null;
+
+    // Find latest month (snapshot)
+    const actualMonths = [...new Set(rawRows.map(r => r.period_month))].sort();
+    const latestMonth = actualMonths[actualMonths.length - 1];
+    const latestRows = rawRows.filter(r => r.period_month === latestMonth);
+
+    const num = (v) => {
+        if (v === null || v === undefined || v === '') return 0;
+        if (typeof v === 'number') return v;
+        if (typeof v === 'object' && v.formula) return Number(v.result) || 0;
+        return Number(v) || 0;
+    };
+
+    const today = new Date();
+    const threeMonthsFromNow = new Date(today);
+    threeMonthsFromNow.setMonth(threeMonthsFromNow.getMonth() + 3);
+    const oneYearAgo = new Date(today);
+    oneYearAgo.setFullYear(oneYearAgo.getFullYear() - 1);
+
+    function parseDate(str) {
+        if (!str) return null;
+        const s = String(str).trim();
+        const parts = s.split('/');
+        if (parts.length === 3) {
+            const d = parseInt(parts[0], 10);
+            const m = parseInt(parts[1], 10) - 1;
+            const y = parseInt(parts[2], 10);
+            if (!isNaN(d) && !isNaN(m) && !isNaN(y)) return new Date(y, m, d);
+        }
+        const dt = new Date(s);
+        return isNaN(dt.getTime()) ? null : dt;
+    }
+
+    let totalStockValue = 0, totalPurchaseValue = 0, activeSKUs = new Set(), totalBatches = 0;
+    let expiredStockValue = 0, expiredBatchCount = 0;
+    let nearExpiryStockValue = 0, nearExpiryBatchCount = 0;
+    let slowMovingValue = 0, slowMovingBatchCount = 0;
+    const stockistMap = {}, mfgMap = {};
+    const expiredItems = [], nearExpiryItems = [], slowMovingItems = [];
+
+    for (const raw of latestRows) {
+        const row = JSON.parse(raw.row_data);
+        const keys = Object.keys(row);
+        const productName = (row[keys[0]] || '').toString().trim();
+        if (!productName || productName.length < 2) continue;
+        if (/^(period|page|printed|address|report|sl\.?\s*no|sr\.?\s*no|s\.no|product)/i.test(productName)) continue;
+
+        const avlQty = num(row.col_8);
+        if (avlQty <= 0) continue;
+
+        const manufacturer = (row.col_3 || '').toString().trim();
+        const stockist = (row.col_4 || '').toString().trim();
+        const batchNo = (row.col_5 || '').toString().trim();
+        const receivedDateStr = (row.col_6 || '').toString().trim();
+        const expiryDateStr = (row.col_7 || '').toString().trim();
+        const purchaseValue = num(row.col_12);
+        const stockValue = num(row.col_13);
+        const expiryDate = parseDate(expiryDateStr);
+        const receivedDate = parseDate(receivedDateStr);
+
+        totalStockValue += stockValue;
+        totalPurchaseValue += purchaseValue;
+        activeSKUs.add(productName);
+        totalBatches++;
+
+        const isExpired = expiryDate && expiryDate < today;
+        const isNearExpiry = expiryDate && !isExpired && expiryDate <= threeMonthsFromNow;
+
+        if (isExpired) {
+            expiredStockValue += stockValue;
+            expiredBatchCount++;
+            expiredItems.push({ product: productName, manufacturer, batchNo, expiryDate: expiryDateStr, avlQty, stockValue });
+        }
+        if (isNearExpiry) {
+            nearExpiryStockValue += stockValue;
+            nearExpiryBatchCount++;
+            nearExpiryItems.push({ product: productName, manufacturer, batchNo, expiryDate: expiryDateStr, avlQty, stockValue, expiryDt: expiryDate });
+        }
+        if (receivedDate && receivedDate < oneYearAgo) {
+            slowMovingValue += stockValue;
+            slowMovingBatchCount++;
+            slowMovingItems.push({ product: productName, manufacturer, receivedDate: receivedDateStr, avlQty, stockValue });
+        }
+        if (stockist) {
+            if (!stockistMap[stockist]) stockistMap[stockist] = { stockValue: 0, batchCount: 0 };
+            stockistMap[stockist].stockValue += stockValue;
+            stockistMap[stockist].batchCount++;
+        }
+        if (manufacturer) {
+            if (!mfgMap[manufacturer]) mfgMap[manufacturer] = { stockValue: 0, batchCount: 0 };
+            mfgMap[manufacturer].stockValue += stockValue;
+            mfgMap[manufacturer].batchCount++;
+        }
+    }
+
+    expiredItems.sort((a, b) => b.stockValue - a.stockValue);
+    nearExpiryItems.sort((a, b) => (a.expiryDt?.getTime() || 0) - (b.expiryDt?.getTime() || 0));
+    slowMovingItems.sort((a, b) => b.stockValue - a.stockValue);
+
+    const marginPct = totalStockValue > 0 ? ((totalStockValue - totalPurchaseValue) / totalStockValue) * 100 : 0;
+    const safeStockValue = totalStockValue - expiredStockValue - nearExpiryStockValue;
+
+    return {
+        latestMonth,
+        kpis: {
+            totalStockValue: Math.round(totalStockValue),
+            totalPurchaseValue: Math.round(totalPurchaseValue),
+            marginPct: Math.round(marginPct * 10) / 10,
+            activeSKUs: activeSKUs.size,
+            totalBatches,
+            expiredStockValue: Math.round(expiredStockValue),
+            expiredBatchCount,
+            nearExpiryStockValue: Math.round(nearExpiryStockValue),
+            nearExpiryBatchCount,
+            slowMovingValue: Math.round(slowMovingValue),
+            slowMovingBatchCount,
+            safeStockValue: Math.round(safeStockValue)
+        },
+        topStockists: Object.entries(stockistMap).map(([name, v]) => ({ name, ...v })).sort((a, b) => b.stockValue - a.stockValue).slice(0, 10),
+        topManufacturers: Object.entries(mfgMap).map(([name, v]) => ({ name, ...v })).sort((a, b) => b.stockValue - a.stockValue).slice(0, 10),
+        expiredItems: expiredItems.slice(0, 15),
+        nearExpiryItems: nearExpiryItems.slice(0, 10).map(({ expiryDt, ...rest }) => rest),
+        slowMovingItems: slowMovingItems.slice(0, 10)
+    };
+}
+
+function buildCFOActionItems(arAgeing, closingStockInsights, pharmaInsights) {
+    const items = [];
+
+    if (closingStockInsights) {
+        const k = closingStockInsights.kpis;
+        if (k.expiredBatchCount > 0) {
+            items.push({ priority: 'high', category: 'Inventory', description: `Review ${fmtLakhs(k.expiredStockValue)} L of expired inventory (${k.expiredBatchCount} batches) for potential write-off.` });
+        }
+        if (k.nearExpiryBatchCount > 0) {
+            items.push({ priority: 'high', category: 'Inventory', description: `${fmtLakhs(k.nearExpiryStockValue)} L of stock expiring within 3 months (${k.nearExpiryBatchCount} batches) — consider clearance pricing or returns.` });
+        }
+        if (k.slowMovingBatchCount > 0) {
+            items.push({ priority: 'medium', category: 'Inventory', description: `${fmtLakhs(k.slowMovingValue)} L in slow-moving stock (received >1 year ago, ${k.slowMovingBatchCount} batches) — evaluate for liquidation.` });
+        }
+        // Supplier concentration
+        if (closingStockInsights.topStockists.length > 0 && k.totalStockValue > 0) {
+            const topPct = (closingStockInsights.topStockists[0].stockValue / k.totalStockValue * 100).toFixed(0);
+            if (topPct > 35) {
+                items.push({ priority: 'medium', category: 'Supply Chain', description: `Top stockist "${closingStockInsights.topStockists[0].name}" holds ${topPct}% of total stock value — evaluate supplier diversification.` });
+            }
+        }
+    }
+
+    if (arAgeing && arAgeing.length > 0) {
+        const over90 = arAgeing.reduce((s, r) => s + (r['90_plus'] || 0), 0);
+        const partiesOver90 = arAgeing.filter(r => (r['90_plus'] || 0) > 0).length;
+        if (over90 > 0) {
+            items.push({ priority: 'high', category: 'Collections', description: `${fmtLakhs(over90)} L in receivables beyond 90 days from ${partiesOver90} parties — escalate recovery efforts.` });
+        }
+    }
+
+    return items;
 }
 
 function buildCFOInsightsData(req, ids, from, to) {
@@ -1664,8 +2018,23 @@ function buildCFOInsightsData(req, ids, from, to) {
     // Indian tax compliance calendar (static, next 60 days from report date)
     const complianceCalendar = buildComplianceCalendar();
 
+    // ── Supplementary Data (from uploaded Excel files) ──
+    let pharmaInsights = null;
+    let closingStockInsights = null;
+
+    try {
+        pharmaInsights = buildPharmaInsightsData(ids, from, to);
+    } catch (e) { /* no pharma data — skip */ }
+
+    try {
+        closingStockInsights = buildClosingStockInsightsData(ids, from, to);
+    } catch (e) { /* no stock data — skip */ }
+
+    // ── Action Items ──
+    const actionItems = buildCFOActionItems(arAgeing, closingStockInsights, pharmaInsights);
+
     // ── Narrative ──
-    const narrative = generateNarrativeBullets(currentKPI, priorKPI, ytdKPI, arAgeing);
+    const narrative = generateNarrativeBullets(currentKPI, priorKPI, ytdKPI, arAgeing, closingStockInsights, pharmaInsights);
 
     return {
         title: 'CFO Insights Report',
@@ -1683,6 +2052,9 @@ function buildCFOInsightsData(req, ids, from, to) {
         apAgeing,
         gstSummary,
         complianceCalendar,
+        pharmaInsights,
+        closingStockInsights,
+        actionItems,
     };
 }
 
@@ -1754,6 +2126,846 @@ app.get('/api/reports/download', async (req, res) => {
         if (!res.headersSent) {
             res.status(500).json({ error: 'Failed to generate report: ' + err.message });
         }
+    }
+});
+
+// ===== EXCEL UPLOAD ENDPOINTS =====
+
+// List upload categories
+app.get('/api/upload/categories', (req, res) => {
+    const cats = db.prepare(
+        'SELECT slug, display_name, description, expected_columns FROM upload_categories WHERE is_active = 1 ORDER BY sort_order'
+    ).all();
+    res.json(cats.map(c => ({ ...c, expected_columns: JSON.parse(c.expected_columns || '[]') })));
+});
+
+// Upload an Excel file
+app.post('/api/upload/excel', upload.single('file'), async (req, res) => {
+    try {
+        const { category, periodMonth } = req.body;
+        const companyId = req.body.companyId && req.body.companyId !== '' && req.body.companyId !== '0'
+            ? Number(req.body.companyId) : null;
+        if (!category || !periodMonth || !req.file) {
+            if (req.file?.path && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+            return res.status(400).json({ error: 'category, periodMonth, and file are required' });
+        }
+
+        // Validate category
+        const cat = db.prepare('SELECT slug FROM upload_categories WHERE slug = ?').get(category);
+        if (!cat) {
+            fs.unlinkSync(req.file.path);
+            return res.status(400).json({ error: 'Invalid category' });
+        }
+
+        // Parse Excel using ExcelJS
+        const ExcelJS = require('exceljs');
+        const workbook = new ExcelJS.Workbook();
+        await workbook.xlsx.readFile(req.file.path);
+        const worksheet = workbook.worksheets[0];
+        if (!worksheet || worksheet.rowCount < 2) {
+            fs.unlinkSync(req.file.path);
+            return res.status(400).json({ error: 'Excel file is empty or has no data rows' });
+        }
+
+        // Extract headers from row 1
+        const headers = [];
+        worksheet.getRow(1).eachCell((cell, colNum) => {
+            headers[colNum - 1] = String(cell.value && cell.value.richText
+                ? cell.value.richText.map(r => r.text).join('')
+                : (cell.value || '')).trim();
+        });
+
+        // Extract data rows (row 2+)
+        const rows = [];
+        worksheet.eachRow((row, rowNum) => {
+            if (rowNum === 1) return;
+            const rowObj = {};
+            row.eachCell((cell, colNum) => {
+                const key = headers[colNum - 1] || `col_${colNum}`;
+                if (cell.type === 4 /* Date */) {
+                    rowObj[key] = cell.value instanceof Date
+                        ? cell.value.toISOString().slice(0, 10) : cell.value;
+                } else if (cell.value && cell.value.richText) {
+                    rowObj[key] = cell.value.richText.map(r => r.text).join('');
+                } else {
+                    rowObj[key] = cell.value;
+                }
+            });
+            if (Object.values(rowObj).some(v => v !== null && v !== undefined && v !== '')) {
+                rows.push(rowObj);
+            }
+        });
+
+        // Move file to permanent location
+        const storedFilename = `${uuidv4()}_${req.file.originalname}`;
+        const subDir = companyId ? String(companyId) : '_all';
+        const companyDir = path.join(UPLOAD_DIR, subDir, category);
+        fs.mkdirSync(companyDir, { recursive: true });
+        const finalPath = path.join(companyDir, storedFilename);
+        fs.renameSync(req.file.path, finalPath);
+
+        // Replace: delete old upload for same company+category+month
+        const existing = db.prepare(
+            companyId
+                ? 'SELECT id, stored_filename FROM excel_uploads WHERE company_id = ? AND category = ? AND period_month = ?'
+                : 'SELECT id, stored_filename FROM excel_uploads WHERE company_id IS NULL AND category = ? AND period_month = ?'
+        ).get(...(companyId ? [companyId, category, periodMonth] : [category, periodMonth]));
+
+        const replaceTransaction = db.transaction(() => {
+            if (existing) {
+                db.prepare('DELETE FROM excel_data WHERE upload_id = ?').run(existing.id);
+                db.prepare('DELETE FROM excel_uploads WHERE id = ?').run(existing.id);
+                const oldPath = path.join(UPLOAD_DIR, subDir, category, existing.stored_filename);
+                if (fs.existsSync(oldPath)) fs.unlinkSync(oldPath);
+            }
+
+            const result = db.prepare(`
+                INSERT INTO excel_uploads (company_id, category, period_month, original_filename, stored_filename, file_size, sheet_name, row_count)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            `).run(companyId, category, periodMonth, req.file.originalname, storedFilename,
+                   req.file.size, worksheet.name, rows.length);
+
+            const uploadId = result.lastInsertRowid;
+            const insertRow = db.prepare(
+                'INSERT INTO excel_data (upload_id, company_id, period_month, category, row_num, row_data) VALUES (?, ?, ?, ?, ?, ?)'
+            );
+            rows.forEach((row, idx) => {
+                insertRow.run(uploadId, companyId, periodMonth, category, idx + 1, JSON.stringify(row));
+            });
+            return uploadId;
+        });
+
+        const uploadId = replaceTransaction();
+
+        res.json({
+            success: true, uploadId,
+            filename: req.file.originalname,
+            rowCount: rows.length, headers,
+            sheetName: worksheet.name,
+            replaced: !!existing
+        });
+    } catch (err) {
+        if (req.file?.path && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+        console.error('Upload error:', err);
+        res.status(500).json({ error: 'Upload failed: ' + err.message });
+    }
+});
+
+// List uploads (filterable)
+app.get('/api/upload/list', (req, res) => {
+    const { companyId, category, periodMonth } = req.query;
+    let q = `SELECT u.*, c.name as company_name, uc.display_name as category_name
+             FROM excel_uploads u
+             LEFT JOIN companies c ON c.id = u.company_id
+             JOIN upload_categories uc ON uc.slug = u.category
+             WHERE 1=1`;
+    const params = [];
+    if (companyId) { q += ' AND u.company_id = ?'; params.push(companyId); }
+    if (category)  { q += ' AND u.category = ?';   params.push(category); }
+    if (periodMonth) { q += ' AND u.period_month = ?'; params.push(periodMonth); }
+    q += ' ORDER BY u.period_month DESC, u.uploaded_at DESC';
+    res.json(db.prepare(q).all(...params));
+});
+
+// Grid status: upload status for all months of a category + company
+app.get('/api/upload/grid', (req, res) => {
+    const { category, companyId } = req.query;
+    if (!category) return res.status(400).json({ error: 'category is required' });
+
+    let q, params;
+    if (companyId) {
+        q = `SELECT id, period_month, original_filename, file_size, row_count, uploaded_at
+             FROM excel_uploads WHERE category = ? AND company_id = ?
+             ORDER BY period_month`;
+        params = [category, Number(companyId)];
+    } else {
+        q = `SELECT id, period_month, original_filename, file_size, row_count, uploaded_at
+             FROM excel_uploads WHERE category = ? AND company_id IS NULL
+             ORDER BY period_month`;
+        params = [category];
+    }
+    const rows = db.prepare(q).all(...params);
+    const grid = {};
+    for (const r of rows) {
+        grid[r.period_month] = {
+            id: r.id,
+            filename: r.original_filename,
+            size: r.file_size,
+            rowCount: r.row_count,
+            uploadedAt: r.uploaded_at
+        };
+    }
+    res.json(grid);
+});
+
+// Get parsed data for an upload
+app.get('/api/upload/data/:uploadId', (req, res) => {
+    const upl = db.prepare('SELECT * FROM excel_uploads WHERE id = ?').get(req.params.uploadId);
+    if (!upl) return res.status(404).json({ error: 'Upload not found' });
+    const rows = db.prepare('SELECT row_num, row_data FROM excel_data WHERE upload_id = ? ORDER BY row_num').all(upl.id);
+    res.json({ upload: upl, data: rows.map(r => ({ row_num: r.row_num, ...JSON.parse(r.row_data) })) });
+});
+
+// Delete an upload
+app.delete('/api/upload/:uploadId', (req, res) => {
+    const upl = db.prepare('SELECT * FROM excel_uploads WHERE id = ?').get(req.params.uploadId);
+    if (!upl) return res.status(404).json({ error: 'Upload not found' });
+    db.transaction(() => {
+        db.prepare('DELETE FROM excel_data WHERE upload_id = ?').run(upl.id);
+        db.prepare('DELETE FROM excel_uploads WHERE id = ?').run(upl.id);
+    })();
+    const subDir = upl.company_id ? String(upl.company_id) : '_all';
+    const filePath = path.join(UPLOAD_DIR, subDir, upl.category, upl.stored_filename);
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    res.json({ success: true });
+});
+
+// Analytics from uploaded Excel data
+app.get('/api/upload/analytics', (req, res) => {
+    try {
+        const { category, fromDate, toDate } = req.query;
+        if (!category || !fromDate || !toDate) {
+            return res.status(400).json({ error: 'category, fromDate, toDate required' });
+        }
+
+        // Resolve company IDs from geo filters
+        const companyIds = resolveIds(req);
+
+        // Build list of period months between fromDate and toDate
+        const periodMonths = [];
+        const startD = new Date(fromDate + 'T00:00:00');
+        const endD = new Date(toDate + 'T00:00:00');
+        let cur = new Date(startD.getFullYear(), startD.getMonth(), 1);
+        while (cur <= endD) {
+            periodMonths.push(`${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, '0')}`);
+            cur.setMonth(cur.getMonth() + 1);
+        }
+        if (!periodMonths.length) return res.json({ hasData: false });
+
+        // Query excel_data rows for matching category + period months + companies
+        const monthPh = periodMonths.map(() => '?').join(',');
+        let q, params;
+        if (companyIds && companyIds.length) {
+            const cPh = companyIds.map(() => '?').join(',');
+            q = `SELECT row_data FROM excel_data WHERE category = ? AND period_month IN (${monthPh}) AND (company_id IN (${cPh}) OR company_id IS NULL)`;
+            params = [category, ...periodMonths, ...companyIds];
+        } else {
+            q = `SELECT row_data FROM excel_data WHERE category = ? AND period_month IN (${monthPh})`;
+            params = [category, ...periodMonths];
+        }
+        const rawRows = db.prepare(q).all(...params);
+        if (!rawRows.length) return res.json({ hasData: false });
+
+        // Count uploads
+        let uq, uParams;
+        if (companyIds && companyIds.length) {
+            const cPh = companyIds.map(() => '?').join(',');
+            uq = `SELECT COUNT(*) as cnt FROM excel_uploads WHERE category = ? AND period_month IN (${monthPh}) AND (company_id IN (${cPh}) OR company_id IS NULL)`;
+            uParams = [category, ...periodMonths, ...companyIds];
+        } else {
+            uq = `SELECT COUNT(*) as cnt FROM excel_uploads WHERE category = ? AND period_month IN (${monthPh})`;
+            uParams = [category, ...periodMonths];
+        }
+        const uploadCount = db.prepare(uq).get(...uParams).cnt;
+
+        // Get actual period months that have uploads
+        let amq, amParams;
+        if (companyIds && companyIds.length) {
+            const cPh = companyIds.map(() => '?').join(',');
+            amq = `SELECT DISTINCT period_month FROM excel_uploads WHERE category = ? AND period_month IN (${monthPh}) AND (company_id IN (${cPh}) OR company_id IS NULL) ORDER BY period_month`;
+            amParams = [category, ...periodMonths, ...companyIds];
+        } else {
+            amq = `SELECT DISTINCT period_month FROM excel_uploads WHERE category = ? AND period_month IN (${monthPh}) ORDER BY period_month`;
+            amParams = [category, ...periodMonths];
+        }
+        const actualMonths = db.prepare(amq).all(...amParams).map(r => r.period_month);
+
+        // Parse all rows
+        const rows = rawRows.map(r => JSON.parse(r.row_data));
+
+        // Helper: get numeric value, skip formula objects
+        const num = (v) => {
+            if (v === null || v === undefined || v === '') return 0;
+            if (typeof v === 'object' && v.formula) return Number(v.result) || 0;
+            return Number(v) || 0;
+        };
+
+        // Separate order-level rows (have Bill Date) vs line-item rows
+        const orderRows = rows.filter(r => {
+            const bd = r['Bill Date'];
+            return bd && bd !== '' && typeof bd !== 'object';
+        });
+
+        // KPI computations (from order-level rows)
+        let totalBilled = 0, totalCollections = 0, totalRefunds = 0, totalReturns = 0;
+        const patientNames = new Set();
+
+        for (const r of orderRows) {
+            totalBilled += num(r['Billed']);
+            totalCollections += num(r['Paid']);
+            const refund = num(r['Refund']);
+            totalRefunds += refund;
+            if (refund > 0) totalReturns++;
+            const name = (r['Name'] || '').toString().trim();
+            if (name) patientNames.add(name.toLowerCase());
+        }
+
+        const totalOrders = orderRows.length;
+        const uniquePatients = patientNames.size;
+        const avgBillingValue = totalOrders ? totalBilled / totalOrders : 0;
+        const collectionRate = totalBilled ? (totalCollections / totalBilled) * 100 : 0;
+
+        // Department-wise Performance (from ALL rows including line items)
+        const deptMap = {};
+        for (const r of rows) {
+            const dept = (r['Dept.'] || r['Dept'] || '').toString().trim();
+            if (!dept) continue;
+            const price = num(r['Item Price']);
+            if (!deptMap[dept]) deptMap[dept] = { total: 0, count: 0 };
+            deptMap[dept].total += price;
+            deptMap[dept].count++;
+        }
+        const departments = Object.entries(deptMap)
+            .map(([name, d]) => ({ name, total: d.total, count: d.count }))
+            .sort((a, b) => b.total - a.total)
+            .slice(0, 15);
+
+        // Helper: parse date from DD-MM-YYYY or YYYY-MM-DD or Date object
+        function parseDate(val) {
+            if (!val) return null;
+            if (val instanceof Date) return val;
+            const s = String(val).trim();
+            // DD-MM-YYYY or DD/MM/YYYY
+            const dmyMatch = s.match(/^(\d{1,2})[-\/](\d{1,2})[-\/](\d{4})$/);
+            if (dmyMatch) return new Date(Number(dmyMatch[3]), Number(dmyMatch[2]) - 1, Number(dmyMatch[1]));
+            // YYYY-MM-DD
+            const isoMatch = s.match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})/);
+            if (isoMatch) return new Date(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3]));
+            const d = new Date(s);
+            return isNaN(d.getTime()) ? null : d;
+        }
+
+        // Weekly Billing Trend (from order-level rows)
+        const weekMap = {};
+        for (const r of orderRows) {
+            let bd = r['Bill Date'];
+            if (!bd) continue;
+            const d = parseDate(bd);
+            if (!d) continue;
+
+            // Get ISO week start (Monday)
+            const day = d.getDay();
+            const diff = d.getDate() - day + (day === 0 ? -6 : 1);
+            const weekStart = new Date(d);
+            weekStart.setDate(diff);
+            const wsKey = weekStart.toISOString().slice(0, 10);
+
+            // Week label based on week-start date: "30 Dec", "06 Jan" etc.
+            const wsDay = String(weekStart.getDate()).padStart(2, '0');
+            const wsMonth = weekStart.toLocaleString('en-IN', { month: 'short' });
+            const label = `${wsDay} ${wsMonth}`;
+
+            if (!weekMap[wsKey]) weekMap[wsKey] = { label, weekStart: wsKey, billed: 0, collected: 0 };
+            weekMap[wsKey].billed += num(r['Billed']);
+            weekMap[wsKey].collected += num(r['Paid']);
+        }
+        const weeklyTrend = Object.values(weekMap).sort((a, b) => a.weekStart.localeCompare(b.weekStart));
+
+        // Doctor-wise Revenue (from ALL rows)
+        const docMap = {};
+        for (const r of rows) {
+            const doc = (r['Billed Doctor'] || '').toString().trim();
+            if (!doc) continue;
+            const price = num(r['Item Price']);
+            if (!docMap[doc]) docMap[doc] = { total: 0, count: 0 };
+            docMap[doc].total += price;
+            docMap[doc].count++;
+        }
+        const doctors = Object.entries(docMap)
+            .map(([name, d]) => ({ name, total: d.total, itemCount: d.count }))
+            .sort((a, b) => b.total - a.total);
+
+        res.json({
+            hasData: true,
+            periodMonths: actualMonths,
+            uploadCount,
+            kpis: {
+                totalBilled: Math.round(totalBilled),
+                totalCollections: Math.round(totalCollections),
+                collectionRate: Math.round(collectionRate * 10) / 10,
+                totalOrders,
+                uniquePatients,
+                avgBillingValue: Math.round(avgBillingValue),
+                totalReturns,
+                totalRefunds: Math.round(totalRefunds)
+            },
+            departments,
+            weeklyTrend,
+            doctors
+        });
+    } catch (err) {
+        console.error('Upload analytics error:', err);
+        res.status(500).json({ error: 'Analytics failed: ' + err.message });
+    }
+});
+
+// ===== CLOSING STOCK ANALYTICS =====
+app.get('/api/upload/closing-stock-analytics', (req, res) => {
+    try {
+        const { fromDate, toDate } = req.query;
+        if (!fromDate || !toDate) {
+            return res.status(400).json({ error: 'fromDate, toDate required' });
+        }
+        const companyIds = resolveIds(req);
+
+        // Build period months
+        const periodMonths = [];
+        const startD = new Date(fromDate + 'T00:00:00');
+        const endD = new Date(toDate + 'T00:00:00');
+        let cur = new Date(startD.getFullYear(), startD.getMonth(), 1);
+        while (cur <= endD) {
+            periodMonths.push(`${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, '0')}`);
+            cur.setMonth(cur.getMonth() + 1);
+        }
+        if (!periodMonths.length) return res.json({ hasData: false });
+
+        const monthPh = periodMonths.map(() => '?').join(',');
+        let q, params;
+        if (companyIds && companyIds.length) {
+            const cPh = companyIds.map(() => '?').join(',');
+            q = `SELECT period_month, row_data FROM excel_data WHERE category = 'closing_stock' AND period_month IN (${monthPh}) AND (company_id IN (${cPh}) OR company_id IS NULL)`;
+            params = [...periodMonths, ...companyIds];
+        } else {
+            q = `SELECT period_month, row_data FROM excel_data WHERE category = 'closing_stock' AND period_month IN (${monthPh})`;
+            params = [...periodMonths];
+        }
+        const rawRows = db.prepare(q).all(...params);
+        if (!rawRows.length) return res.json({ hasData: false });
+
+        // Upload count
+        let uq, uParams;
+        if (companyIds && companyIds.length) {
+            const cPh = companyIds.map(() => '?').join(',');
+            uq = `SELECT COUNT(*) as cnt FROM excel_uploads WHERE category = 'closing_stock' AND period_month IN (${monthPh}) AND (company_id IN (${cPh}) OR company_id IS NULL)`;
+            uParams = [...periodMonths, ...companyIds];
+        } else {
+            uq = `SELECT COUNT(*) as cnt FROM excel_uploads WHERE category = 'closing_stock' AND period_month IN (${monthPh})`;
+            uParams = [...periodMonths];
+        }
+        const uploadCount = db.prepare(uq).get(...uParams).cnt;
+
+        // Actual months present
+        let amq, amParams;
+        if (companyIds && companyIds.length) {
+            const cPh = companyIds.map(() => '?').join(',');
+            amq = `SELECT DISTINCT period_month FROM excel_uploads WHERE category = 'closing_stock' AND period_month IN (${monthPh}) AND (company_id IN (${cPh}) OR company_id IS NULL) ORDER BY period_month`;
+            amParams = [...periodMonths, ...companyIds];
+        } else {
+            amq = `SELECT DISTINCT period_month FROM excel_uploads WHERE category = 'closing_stock' AND period_month IN (${monthPh}) ORDER BY period_month`;
+            amParams = [...periodMonths];
+        }
+        const actualMonths = db.prepare(amq).all(...amParams).map(r => r.period_month);
+
+        const num = (v) => {
+            if (v === null || v === undefined || v === '') return 0;
+            if (typeof v === 'number') return v;
+            if (typeof v === 'object' && v.formula) return Number(v.result) || 0;
+            return Number(v) || 0;
+        };
+
+        const today = new Date();
+        const threeMonthsFromNow = new Date(today);
+        threeMonthsFromNow.setMonth(threeMonthsFromNow.getMonth() + 3);
+
+        // Parse expiry date (DD/MM/YYYY or YYYY-MM-DD or similar)
+        function parseDate(str) {
+            if (!str) return null;
+            const s = String(str).trim();
+            // DD/MM/YYYY
+            const parts = s.split('/');
+            if (parts.length === 3) {
+                const d = parseInt(parts[0], 10);
+                const m = parseInt(parts[1], 10) - 1;
+                const y = parseInt(parts[2], 10);
+                if (!isNaN(d) && !isNaN(m) && !isNaN(y)) return new Date(y, m, d);
+            }
+            // Fallback
+            const dt = new Date(s);
+            return isNaN(dt.getTime()) ? null : dt;
+        }
+
+        // Category detection from product name
+        const categoryRegex = /^(TAB|CAP|INJ|SYP|CRM|GEL|DRP|OIN|LOT|PWD|SUP|LIQ|SOL|SUS|SPR|IHL|SAC|PAS|GRN|EYE|EAR|NAS|TUB|BAG|KIT|STR|BAR|WAX|POW|AMP|VIA|PEN|DEV|BND|RSP|NEB|ADS|SHP|FMW|ORS|LOZ|CHW|GUM)/i;
+
+        // Helper: parse one raw row into a normalized object (or null to skip)
+        function parseStockRow(raw) {
+            const row = JSON.parse(raw.row_data);
+            const keys = Object.keys(row);
+            const productName = (row[keys[0]] || '').toString().trim();
+            if (!productName || productName.length < 2) return null;
+            if (/^(period|page|printed|address|report|sl\.?\s*no|sr\.?\s*no|s\.no|product)/i.test(productName)) return null;
+            const avlQty = num(row.col_8);
+            if (avlQty <= 0) return null;
+            return {
+                productName,
+                manufacturer: (row.col_3 || '').toString().trim(),
+                stockist: (row.col_4 || '').toString().trim(),
+                batchNo: (row.col_5 || '').toString().trim(),
+                receivedDateStr: (row.col_6 || '').toString().trim(),
+                expiryDateStr: (row.col_7 || '').toString().trim(),
+                avlQty,
+                purchaseValue: num(row.col_12),
+                stockValue: num(row.col_13),
+                periodMonth: raw.period_month
+            };
+        }
+
+        // ── Closing stock is a SNAPSHOT, not cumulative.
+        //    KPIs / charts / tables use ONLY the latest month's data.
+        //    Monthly comparison processes each month independently.
+
+        // Determine the latest available month (closest to toDate)
+        const latestMonth = actualMonths[actualMonths.length - 1];
+
+        // ── 1. Build monthly comparison (each month processed independently)
+        const monthlyMap = {};
+        for (const raw of rawRows) {
+            const r = parseStockRow(raw);
+            if (!r) continue;
+            const pm = r.periodMonth;
+            if (!monthlyMap[pm]) monthlyMap[pm] = { totalStockValue: 0, totalPurchaseValue: 0, activeBatches: 0, activeSKUs: new Set() };
+            monthlyMap[pm].totalStockValue += r.stockValue;
+            monthlyMap[pm].totalPurchaseValue += r.purchaseValue;
+            monthlyMap[pm].activeBatches++;
+            monthlyMap[pm].activeSKUs.add(r.productName);
+        }
+
+        // ── 2. Filter to ONLY the latest month for main analysis
+        const latestRows = rawRows.filter(r => r.period_month === latestMonth);
+
+        // Aggregation (latest month only)
+        let totalStockValue = 0, totalPurchaseValue = 0, activeSKUs = new Set(), totalBatches = 0;
+        let expiredStockValue = 0, expiredBatchCount = 0;
+        let nearExpiryStockValue = 0, nearExpiryBatchCount = 0;
+        let slowMovingValue = 0, slowMovingBatchCount = 0;
+        const oneYearAgo = new Date(today);
+        oneYearAgo.setFullYear(oneYearAgo.getFullYear() - 1);
+
+        const stockistMap = {};
+        const mfgMap = {};
+        const categoryMap = {};
+        const expiredItems = [];
+        const nearExpiryItems = [];
+        const slowMovingItems = [];
+
+        for (const raw of latestRows) {
+            const r = parseStockRow(raw);
+            if (!r) continue;
+
+            const expiryDate = parseDate(r.expiryDateStr);
+            const receivedDate = parseDate(r.receivedDateStr);
+
+            totalStockValue += r.stockValue;
+            totalPurchaseValue += r.purchaseValue;
+            activeSKUs.add(r.productName);
+            totalBatches++;
+
+            // Expired
+            const isExpired = expiryDate && expiryDate < today;
+            const isNearExpiry = expiryDate && !isExpired && expiryDate <= threeMonthsFromNow;
+
+            if (isExpired) {
+                expiredStockValue += r.stockValue;
+                expiredBatchCount++;
+                expiredItems.push({ product: r.productName, manufacturer: r.manufacturer, batchNo: r.batchNo, expiryDate: r.expiryDateStr, avlQty: r.avlQty, stockValue: r.stockValue });
+            }
+            if (isNearExpiry) {
+                nearExpiryStockValue += r.stockValue;
+                nearExpiryBatchCount++;
+                nearExpiryItems.push({ product: r.productName, manufacturer: r.manufacturer, batchNo: r.batchNo, expiryDate: r.expiryDateStr, avlQty: r.avlQty, stockValue: r.stockValue, expiryDt: expiryDate });
+            }
+
+            // Slow-moving (received > 1 year ago)
+            if (receivedDate && receivedDate < oneYearAgo) {
+                slowMovingValue += r.stockValue;
+                slowMovingBatchCount++;
+                slowMovingItems.push({ product: r.productName, manufacturer: r.manufacturer, receivedDate: r.receivedDateStr, avlQty: r.avlQty, stockValue: r.stockValue });
+            }
+
+            // Stockist
+            if (r.stockist) {
+                if (!stockistMap[r.stockist]) stockistMap[r.stockist] = { stockValue: 0, batchCount: 0 };
+                stockistMap[r.stockist].stockValue += r.stockValue;
+                stockistMap[r.stockist].batchCount++;
+            }
+
+            // Manufacturer
+            if (r.manufacturer) {
+                if (!mfgMap[r.manufacturer]) mfgMap[r.manufacturer] = { stockValue: 0, batchCount: 0 };
+                mfgMap[r.manufacturer].stockValue += r.stockValue;
+                mfgMap[r.manufacturer].batchCount++;
+            }
+
+            // Product category
+            const catMatch = r.productName.match(categoryRegex);
+            const cat = catMatch ? catMatch[1].toUpperCase() : 'OTHER';
+            if (!categoryMap[cat]) categoryMap[cat] = { stockValue: 0, count: 0 };
+            categoryMap[cat].stockValue += r.stockValue;
+            categoryMap[cat].count++;
+        }
+
+        // Sort and limit
+        const topStockists = Object.entries(stockistMap)
+            .map(([name, v]) => ({ name, ...v }))
+            .sort((a, b) => b.stockValue - a.stockValue)
+            .slice(0, 15);
+
+        const topManufacturers = Object.entries(mfgMap)
+            .map(([name, v]) => ({ name, ...v }))
+            .sort((a, b) => b.stockValue - a.stockValue)
+            .slice(0, 15);
+
+        const categoryBreakdown = Object.entries(categoryMap)
+            .map(([name, v]) => ({ name, ...v }))
+            .sort((a, b) => b.stockValue - a.stockValue);
+
+        // Top expired items by stockValue
+        expiredItems.sort((a, b) => b.stockValue - a.stockValue);
+        const topExpired = expiredItems.slice(0, 30);
+
+        // Near-expiry items sorted by soonest
+        nearExpiryItems.sort((a, b) => (a.expiryDt?.getTime() || 0) - (b.expiryDt?.getTime() || 0));
+        const topNearExpiry = nearExpiryItems.slice(0, 30).map(({ expiryDt, ...rest }) => rest);
+
+        // Slow-moving by stockValue
+        slowMovingItems.sort((a, b) => b.stockValue - a.stockValue);
+        const topSlowMoving = slowMovingItems.slice(0, 30);
+
+        // Monthly comparison sorted (each month independent)
+        const monthlyComparison = Object.entries(monthlyMap)
+            .map(([month, v]) => ({ month, totalStockValue: v.totalStockValue, totalPurchaseValue: v.totalPurchaseValue, activeBatches: v.activeBatches, activeSKUs: v.activeSKUs.size }))
+            .sort((a, b) => a.month.localeCompare(b.month));
+
+        const marginPct = totalStockValue > 0 ? ((totalStockValue - totalPurchaseValue) / totalStockValue) * 100 : 0;
+        const safeStockValue = totalStockValue - expiredStockValue - nearExpiryStockValue;
+
+        res.json({
+            hasData: true,
+            periodMonths: actualMonths,
+            latestMonth,
+            uploadCount,
+            kpis: {
+                totalStockValue: Math.round(totalStockValue),
+                totalPurchaseValue: Math.round(totalPurchaseValue),
+                marginPct: Math.round(marginPct * 10) / 10,
+                activeSKUs: activeSKUs.size,
+                totalBatches,
+                expiredStockValue: Math.round(expiredStockValue),
+                expiredBatchCount,
+                nearExpiryStockValue: Math.round(nearExpiryStockValue),
+                nearExpiryBatchCount,
+                slowMovingValue: Math.round(slowMovingValue),
+                slowMovingBatchCount,
+                safeStockValue: Math.round(safeStockValue)
+            },
+            topStockists,
+            topManufacturers,
+            categoryBreakdown,
+            expiredItems: topExpired,
+            nearExpiryItems: topNearExpiry,
+            slowMovingItems: topSlowMoving,
+            monthlyComparison
+        });
+    } catch (err) {
+        console.error('Closing stock analytics error:', err);
+        res.status(500).json({ error: 'Analytics failed: ' + err.message });
+    }
+});
+
+// ===== PHARMA ANALYTICS =====
+app.get('/api/upload/pharma-analytics', (req, res) => {
+    try {
+        const { category, fromDate, toDate } = req.query;
+        if (!category || !fromDate || !toDate) {
+            return res.status(400).json({ error: 'category, fromDate, toDate required' });
+        }
+        const companyIds = resolveIds(req);
+
+        // Build period months
+        const periodMonths = [];
+        const startD = new Date(fromDate + 'T00:00:00');
+        const endD = new Date(toDate + 'T00:00:00');
+        let cur = new Date(startD.getFullYear(), startD.getMonth(), 1);
+        while (cur <= endD) {
+            periodMonths.push(`${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, '0')}`);
+            cur.setMonth(cur.getMonth() + 1);
+        }
+        if (!periodMonths.length) return res.json({ hasData: false });
+
+        const monthPh = periodMonths.map(() => '?').join(',');
+        let q, params;
+        if (companyIds && companyIds.length) {
+            const cPh = companyIds.map(() => '?').join(',');
+            q = `SELECT period_month, row_data FROM excel_data WHERE category = ? AND period_month IN (${monthPh}) AND (company_id IN (${cPh}) OR company_id IS NULL)`;
+            params = [category, ...periodMonths, ...companyIds];
+        } else {
+            q = `SELECT period_month, row_data FROM excel_data WHERE category = ? AND period_month IN (${monthPh})`;
+            params = [category, ...periodMonths];
+        }
+        const rawRows = db.prepare(q).all(...params);
+        if (!rawRows.length) return res.json({ hasData: false });
+
+        // Upload count + actual months
+        let uq, uParams;
+        if (companyIds && companyIds.length) {
+            const cPh = companyIds.map(() => '?').join(',');
+            uq = `SELECT COUNT(*) as cnt FROM excel_uploads WHERE category = ? AND period_month IN (${monthPh}) AND (company_id IN (${cPh}) OR company_id IS NULL)`;
+            uParams = [category, ...periodMonths, ...companyIds];
+        } else {
+            uq = `SELECT COUNT(*) as cnt FROM excel_uploads WHERE category = ? AND period_month IN (${monthPh})`;
+            uParams = [category, ...periodMonths];
+        }
+        const uploadCount = db.prepare(uq).get(...uParams).cnt;
+
+        let amq, amParams;
+        if (companyIds && companyIds.length) {
+            const cPh = companyIds.map(() => '?').join(',');
+            amq = `SELECT DISTINCT period_month FROM excel_uploads WHERE category = ? AND period_month IN (${monthPh}) AND (company_id IN (${cPh}) OR company_id IS NULL) ORDER BY period_month`;
+            amParams = [category, ...periodMonths, ...companyIds];
+        } else {
+            amq = `SELECT DISTINCT period_month FROM excel_uploads WHERE category = ? AND period_month IN (${monthPh}) ORDER BY period_month`;
+            amParams = [category, ...periodMonths];
+        }
+        const actualMonths = db.prepare(amq).all(...amParams).map(r => r.period_month);
+
+        // Normalize pharma rows - handle clean and messy formats
+        const num = (v) => {
+            if (v === null || v === undefined || v === '') return 0;
+            if (typeof v === 'number') return v;
+            if (typeof v === 'object' && v.formula) return Number(v.result) || 0;
+            return Number(v) || 0;
+        };
+
+        function normalizePharmaRow(row) {
+            if ('Sales Amount' in row) {
+                // Clean format (Bangalore/Chennai)
+                return {
+                    billNo: String(row['Bill No'] || ''),
+                    billDate: String(row['Bill Date'] || ''),
+                    drugName: String(row['Drug Name'] || ''),
+                    qty: num(row['Qty']),
+                    salesAmount: num(row['Sales Amount']),
+                    purchaseAmount: num(row['Purchase Amount']),
+                    referredBy: (row['Referred by'] || '').toString().trim()
+                };
+            }
+            if ('col_3' in row && typeof row.col_9 === 'number') {
+                // Messy format (Hyderabad) - data row
+                const keys = Object.keys(row);
+                return {
+                    billNo: String(row[keys[0]] || ''),
+                    billDate: String(row[keys[1]] || ''),
+                    drugName: String(row.col_3 || ''),
+                    qty: num(row.col_6),
+                    salesAmount: num(row.col_9),
+                    purchaseAmount: num(row.col_13),
+                    referredBy: ''
+                };
+            }
+            return null; // Skip header/info rows
+        }
+
+        // Process all rows
+        let totalSalesAmount = 0, totalGrossProfit = 0, totalQty = 0;
+        const billSet = new Set();
+        const monthMap = {};   // period_month → { sales, profit }
+        const drugRevMap = {}; // drugName → { total, qty }
+        const drugProfMap = {}; // drugName → { profit, sales, purchase }
+        const docMap = {};     // referredBy → { total, billCount }
+
+        for (const raw of rawRows) {
+            const row = JSON.parse(raw.row_data);
+            const n = normalizePharmaRow(row);
+            if (!n) continue;
+
+            const sales = n.salesAmount;
+            const purchase = n.purchaseAmount;
+            const gp = sales - purchase;
+
+            totalSalesAmount += sales;
+            totalGrossProfit += gp;
+            totalQty += n.qty;
+
+            if (n.billNo) billSet.add(`${n.billNo}|${n.billDate}`);
+
+            // Monthly trend
+            const pm = raw.period_month;
+            if (!monthMap[pm]) monthMap[pm] = { sales: 0, profit: 0 };
+            monthMap[pm].sales += sales;
+            monthMap[pm].profit += gp;
+
+            // Drug revenue
+            if (n.drugName) {
+                if (!drugRevMap[n.drugName]) drugRevMap[n.drugName] = { total: 0, qty: 0 };
+                drugRevMap[n.drugName].total += sales;
+                drugRevMap[n.drugName].qty += n.qty;
+
+                if (!drugProfMap[n.drugName]) drugProfMap[n.drugName] = { profit: 0, sales: 0, purchase: 0 };
+                drugProfMap[n.drugName].profit += gp;
+                drugProfMap[n.drugName].sales += sales;
+                drugProfMap[n.drugName].purchase += purchase;
+            }
+
+            // Doctor revenue
+            if (n.referredBy) {
+                if (!docMap[n.referredBy]) docMap[n.referredBy] = { total: 0, billCount: 0 };
+                docMap[n.referredBy].total += sales;
+                docMap[n.referredBy].billCount++;
+            }
+        }
+
+        const uniqueBills = billSet.size;
+        const avgBillValue = uniqueBills ? totalSalesAmount / uniqueBills : 0;
+        const profitMarginPct = totalSalesAmount ? (totalGrossProfit / totalSalesAmount) * 100 : 0;
+
+        const monthlyTrend = actualMonths.map(m => ({
+            month: m,
+            sales: Math.round((monthMap[m]?.sales || 0) * 100) / 100,
+            profit: Math.round((monthMap[m]?.profit || 0) * 100) / 100
+        }));
+
+        const topDrugsByRevenue = Object.entries(drugRevMap)
+            .map(([name, d]) => ({ name, total: Math.round(d.total * 100) / 100, qty: d.qty }))
+            .sort((a, b) => b.total - a.total).slice(0, 20);
+
+        const topDrugsByProfit = Object.entries(drugProfMap)
+            .map(([name, d]) => ({ name, profit: Math.round(d.profit * 100) / 100, sales: Math.round(d.sales * 100) / 100, purchase: Math.round(d.purchase * 100) / 100 }))
+            .sort((a, b) => b.profit - a.profit).slice(0, 20);
+
+        const doctorRevenue = Object.entries(docMap)
+            .map(([name, d]) => ({ name, total: Math.round(d.total * 100) / 100, billCount: d.billCount }))
+            .sort((a, b) => b.total - a.total).slice(0, 20);
+
+        res.json({
+            hasData: true,
+            periodMonths: actualMonths,
+            uploadCount,
+            kpis: {
+                totalSalesAmount: Math.round(totalSalesAmount),
+                computedGrossProfit: Math.round(totalGrossProfit),
+                profitMarginPct: Math.round(profitMarginPct * 10) / 10,
+                totalQtySold: totalQty,
+                avgBillValue: Math.round(avgBillValue),
+                uniqueBills
+            },
+            monthlyTrend,
+            topDrugsByRevenue,
+            topDrugsByProfit,
+            doctorRevenue
+        });
+    } catch (err) {
+        console.error('Pharma analytics error:', err);
+        res.status(500).json({ error: 'Pharma analytics failed: ' + err.message });
     }
 });
 

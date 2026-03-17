@@ -3,7 +3,7 @@
   "configurations": [
     {
       "name": "TallyVision",
-      "runtimeExecutable": "node",
+      "runtimeExecutable": "C:\\Program Files\\nodejs\\node.exe",
       "runtimeArgs": ["src/backend/server.js"],
       "port": 3456,
       "autoPort": false

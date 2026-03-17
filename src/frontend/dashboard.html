@@ -7,6 +7,9 @@
     <title>TallyVision - MIS Dashboard</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/litepicker/dist/css/litepicker.css"/>
+    <script src="https://cdn.jsdelivr.net/npm/litepicker/dist/litepicker.js"></script>
     <style>
         @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap');
 
@@ -38,8 +41,67 @@
             box-shadow: 0 6px 20px rgba(0,0,0,0.08);
         }
 
+        .kpi-card-lg {
+            background: #ffffff;
+            border-radius: 14px;
+            border: 1px solid #e2e8f0;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.06);
+            border-left: 5px solid;
+            transition: transform 0.15s, box-shadow 0.2s;
+        }
+        .kpi-card-lg:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 6px 20px rgba(0,0,0,0.10);
+        }
+
         .positive { color: #16a34a; }
         .negative { color: #dc2626; }
+
+        /* File Manager Month Grid */
+        .fm-month-cell {
+            padding: 12px 4px;
+            border-radius: 10px;
+            text-align: center;
+            cursor: pointer;
+            border: 2px solid #f1f5f9;
+            background: #f8fafc;
+            transition: all 0.15s;
+            user-select: none;
+        }
+        .fm-month-cell:hover {
+            background: #f1f5f9;
+            border-color: #cbd5e1;
+        }
+        .fm-month-cell.has-file {
+            background: #dcfce7;
+            border-color: #86efac;
+        }
+        .fm-month-cell.has-file:hover {
+            background: #bbf7d0;
+            border-color: #4ade80;
+        }
+        .fm-month-cell.selected {
+            border-color: #3b82f6;
+            box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.2);
+        }
+        .fm-month-cell .fm-month-name {
+            font-size: 0.8rem;
+            font-weight: 600;
+            color: #334155;
+            font-family: 'Inter', sans-serif;
+        }
+        .fm-month-cell .fm-month-status {
+            font-size: 0.6rem;
+            margin-top: 4px;
+            color: #94a3b8;
+        }
+        .fm-month-cell.has-file .fm-month-status {
+            color: #16a34a;
+        }
+        .fm-drop-active {
+            border-color: #22c55e !important;
+            background: #f0fdf4 !important;
+        }
 
         .chart-container {
             position: relative;
@@ -72,6 +134,40 @@
             border-color: #3b82f6;
         }
 
+        /* Filter chips */
+        .filter-chip {
+            display: inline-flex; align-items: center; gap: 6px;
+            background: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 20px;
+            padding: 4px 10px 4px 12px; font-size: 0.78rem; color: #334155;
+            font-family: 'Inter', sans-serif; white-space: nowrap;
+        }
+        .filter-chip-label { font-weight: 500; color: #64748b; }
+        .filter-chip-close {
+            display: inline-flex; align-items: center; justify-content: center;
+            width: 16px; height: 16px; border-radius: 50%; background: #cbd5e1;
+            color: #475569; font-size: 11px; line-height: 1; cursor: pointer;
+            transition: background 0.15s;
+            border: none; padding: 0;
+        }
+        .filter-chip-close:hover { background: #94a3b8; color: #fff; }
+
+        /* Geo sidebar & dropdown selects */
+        .geo-select { width: 100%; background: #f8fafc; border: 1px solid #cbd5e1;
+                      color: #334155; border-radius: 8px; font-size: 0.8rem;
+                      padding: 7px 10px; cursor: pointer; transition: border-color 0.15s;
+                      appearance: auto; margin-bottom: 2px; }
+        .geo-select:focus { outline: none; border-color: #3b82f6;
+                            box-shadow: 0 0 0 2px rgba(59,130,246,0.15); }
+
+        .geo-sidebar { width: 170px; min-width: 170px; background: #fff;
+                       border: 1px solid #e2e8f0; border-radius: 16px;
+                       padding: 16px 12px; overflow-y: auto;
+                       max-height: calc(100vh - 2rem); position: sticky; top: 1rem; }
+        .geo-sidebar .section-label { font-size: 0.65rem; font-weight: 600;
+            text-transform: uppercase; color: #94a3b8; letter-spacing: 0.05em;
+            margin-bottom: 6px; margin-top: 14px; }
+        .geo-sidebar .section-label:first-child { margin-top: 0; }
+
         input[type="date"], input[type="text"], input[type="number"], select {
             background: #f8fafc;
             border: 1px solid #cbd5e1;
@@ -89,11 +185,126 @@
         ::-webkit-scrollbar-track { background: #f1f5f9; }
         ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 3px; }
         ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+
+        /* Date range trigger button */
+        #dateRangeTrigger { font-family: 'Inter', sans-serif; font-variant-numeric: tabular-nums; }
+
+        /* Litepicker theme overrides */
+        .litepicker .container__months {
+            border-radius: 12px;
+            box-shadow: 0 10px 40px rgba(0,0,0,0.12), 0 2px 8px rgba(0,0,0,0.06);
+            border: 1px solid #e2e8f0; background: #fff; font-family: 'Inter', sans-serif;
+        }
+        .litepicker .container__months .month-item-header { color: #1e293b; font-weight: 600; }
+        .litepicker .container__months .month-item-header .button-previous-month,
+        .litepicker .container__months .month-item-header .button-next-month { color: #64748b; }
+        .litepicker .container__months .month-item-header .button-previous-month:hover,
+        .litepicker .container__months .month-item-header .button-next-month:hover { color: #3b82f6; }
+        .litepicker .container__days .day-item { color: #334155; border-radius: 8px; font-size: 0.8125rem; }
+        .litepicker .container__days .day-item:hover { background: #eff6ff; color: #2563eb; }
+        .litepicker .container__days .day-item.is-start-date,
+        .litepicker .container__days .day-item.is-end-date { background: #3b82f6; color: #fff; }
+        .litepicker .container__days .day-item.is-in-range { background: #dbeafe; color: #1e40af; border-radius: 0; }
+        .litepicker .container__days .day-item.is-start-date { border-radius: 8px 0 0 8px; }
+        .litepicker .container__days .day-item.is-end-date { border-radius: 0 8px 8px 0; }
+        .litepicker .container__days .day-item.is-start-date.is-end-date { border-radius: 8px; }
+        .litepicker .container__days .day-item.is-today { border: 1px solid #3b82f6; font-weight: 600; }
+        .litepicker .container__months .month-item-weekdays-row > div { color: #94a3b8; font-size: 0.7rem; }
+        .litepicker { z-index: 100; }
+
+        /* Hide Litepicker's native footer (we inject our own) */
+        .litepicker .container__footer { display: none !important; }
+
+        /* Horizontal controls panel below calendar months */
+        .lp-sidebar {
+            width: 100%; border-top: 1px solid #e2e8f0;
+            padding: 10px 14px; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 10px;
+            background: #f8fafc; font-family: 'Inter', sans-serif;
+        }
+        .lp-sidebar .lp-section { display: flex; flex-direction: column; gap: 4px; }
+        .lp-sidebar .sidebar-label {
+            font-size: 0.6rem; font-weight: 600; text-transform: uppercase;
+            color: #94a3b8; letter-spacing: 0.05em; margin-bottom: 1px;
+        }
+        .lp-sidebar .preset-row { display: flex; gap: 4px; }
+        .lp-sidebar-btn {
+            padding: 5px 8px; font-size: 0.75rem; font-weight: 500;
+            background: #fff; border: 1px solid #e2e8f0; border-radius: 6px;
+            color: #475569; cursor: pointer; transition: all 0.15s; font-family: 'Inter', sans-serif;
+            white-space: nowrap;
+        }
+        .lp-sidebar-btn:hover { background: #eff6ff; border-color: #bfdbfe; color: #2563eb; }
+        .lp-sidebar-btn.active { background: #3b82f6; color: #fff; border-color: #3b82f6; }
+
+        .lp-sidebar .quarter-grid { display: flex; gap: 4px; }
+        .lp-sidebar .q-btn {
+            background: #fff; border: 1px solid #e2e8f0; color: #475569; border-radius: 6px;
+            font-size: 0.75rem; padding: 5px 10px; text-align: center; cursor: pointer;
+            transition: all 0.15s; font-weight: 600; font-family: 'Inter', sans-serif;
+        }
+        .lp-sidebar .q-btn:hover { background: #eff6ff; border-color: #bfdbfe; }
+        .lp-sidebar .q-btn.active { background: #3b82f6; color: #fff; border-color: #3b82f6; }
+
+        .lp-sidebar .month-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 3px; }
+        .lp-sidebar .m-btn {
+            background: #fff; border: 1px solid #e2e8f0; color: #475569; border-radius: 5px;
+            font-size: 0.7rem; padding: 4px 6px; text-align: center; cursor: pointer;
+            transition: all 0.15s; font-weight: 500; font-family: 'Inter', sans-serif;
+        }
+        .lp-sidebar .m-btn:hover { background: #eff6ff; border-color: #bfdbfe; }
+        .lp-sidebar .m-btn.active { background: #3b82f6; color: #fff; border-color: #3b82f6; }
+
+        /* Custom footer below months+sidebar */
+        .lp-custom-footer {
+            display: flex; align-items: center; gap: 8px; width: 100%;
+            padding: 10px 14px; border-top: 1px solid #e2e8f0; background: #fff;
+            border-radius: 0 0 12px 12px; flex-wrap: wrap;
+        }
+        .lp-footer-preview { flex: 1; font-size: 0.8rem; color: #64748b; font-family: 'Inter', sans-serif; white-space: nowrap; }
+        .lp-btn-cancel {
+            padding: 5px 14px !important; font-size: 0.8rem !important; font-weight: 500 !important;
+            background: #f1f5f9 !important; border: 1px solid #cbd5e1 !important; color: #475569 !important;
+            border-radius: 6px !important; cursor: pointer; transition: all 0.15s;
+            font-family: 'Inter', sans-serif; white-space: nowrap;
+        }
+        .lp-btn-cancel:hover { background: #e2e8f0 !important; }
+        .lp-btn-apply {
+            padding: 5px 18px !important; font-size: 0.8rem !important; font-weight: 600 !important;
+            background: #3b82f6 !important; border: none !important; color: #fff !important;
+            border-radius: 6px !important; cursor: pointer; transition: all 0.15s;
+            box-shadow: 0 1px 3px rgba(59,130,246,0.3); font-family: 'Inter', sans-serif; white-space: nowrap;
+        }
+        .lp-btn-apply:hover { background: #2563eb !important; }
     </style>
 </head>
 
 <body class="min-h-screen">
-    <div id="app" class="max-w-[1600px] mx-auto p-4">
+    <div id="app" class="max-w-[1600px] mx-auto p-4 flex gap-4 items-start">
+
+        <!-- Geo Filter Sidebar -->
+        <aside id="geoSidebar" class="geo-sidebar">
+            <div class="section-label">Type</div>
+            <select id="typeSelect" class="geo-select" onchange="toggleGeoSelect(this, 'type')">
+                <option value="All" selected>All</option>
+                <option value="Clinic">Clinic</option>
+                <option value="Pharma">Pharma</option>
+            </select>
+            <div class="section-label">State</div>
+            <select id="stateSelect" class="geo-select" onchange="toggleGeoSelect(this, 'state')">
+                <option value="" selected>All</option>
+            </select>
+            <div class="section-label">City</div>
+            <select id="citySelect" class="geo-select" onchange="toggleGeoSelect(this, 'city')">
+                <option value="" selected>All</option>
+            </select>
+            <div class="section-label">Location</div>
+            <select id="locationSelect" class="geo-select" onchange="toggleGeoSelect(this, 'location')">
+                <option value="" selected>All</option>
+            </select>
+        </aside>
+
+        <!-- Main Content -->
+        <div id="mainContent" class="flex-1 min-w-0">
 
         <!-- Header -->
         <header class="bg-white rounded-2xl shadow-sm border border-slate-200 px-6 py-4 mb-6 flex items-center justify-between">
@@ -104,27 +315,6 @@
                 <div>
                     <h1 class="text-xl font-bold text-slate-800">TallyVision</h1>
                     <p class="text-xs text-slate-500" id="companyName">MIS Dashboard</p>
-                </div>
-                <!-- Geographic Filters -->
-                <div class="flex items-center gap-2 ml-4 flex-wrap">
-                    <select id="filterState" onchange="onStateChange()"
-                        class="rounded-lg px-2.5 py-1.5 text-sm max-w-[140px]">
-                        <option value="">All States</option>
-                    </select>
-                    <select id="filterCity" onchange="onCityChange()"
-                        class="rounded-lg px-2.5 py-1.5 text-sm max-w-[140px]">
-                        <option value="">All Cities</option>
-                    </select>
-                    <select id="filterLocation" onchange="onLocationChange()"
-                        class="rounded-lg px-2.5 py-1.5 text-sm max-w-[140px]">
-                        <option value="">All Locations</option>
-                    </select>
-                    <select id="filterType" onchange="loadDashboard()"
-                        class="rounded-lg px-2.5 py-1.5 text-sm max-w-[110px]">
-                        <option value="All">All Types</option>
-                        <option value="Pharma">Pharma</option>
-                        <option value="Clinic">Clinic</option>
-                    </select>
                 </div>
                 <!-- Hidden legacy company select (kept for Save Modules compatibility) -->
                 <select id="companySelect" onchange="switchCompany(this.value)" class="hidden">
@@ -137,19 +327,15 @@
                     <span class="text-slate-500">Checking Tally...</span>
                 </div>
                 <div class="flex gap-2 items-center">
-                    <input type="date" id="fromDate"
-                        class="rounded-lg px-3 py-1.5 text-sm">
-                    <input type="date" id="toDate"
-                        class="rounded-lg px-3 py-1.5 text-sm">
-                    <div class="flex gap-1">
-                        <button class="q-btn px-2.5 py-1.5 text-sm font-medium transition" data-q="1" onclick="toggleQuarter(1)">Q1</button>
-                        <button class="q-btn px-2.5 py-1.5 text-sm font-medium transition" data-q="2" onclick="toggleQuarter(2)">Q2</button>
-                        <button class="q-btn px-2.5 py-1.5 text-sm font-medium transition" data-q="3" onclick="toggleQuarter(3)">Q3</button>
-                        <button class="q-btn px-2.5 py-1.5 text-sm font-medium transition" data-q="4" onclick="toggleQuarter(4)">Q4</button>
-                    </div>
-                    <button onclick="loadDashboard()"
-                        class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-1.5 rounded-lg text-sm font-medium transition shadow-sm">Apply</button>
+                    <input type="hidden" id="fromDate">
+                    <input type="hidden" id="toDate">
+                    <input type="text" id="dateRangeTrigger" readonly
+                        class="rounded-lg px-3 py-1.5 text-sm border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 cursor-pointer whitespace-nowrap w-[260px]"
+                        value="Loading...">
                 </div>
+                <button onclick="openFileManager()"
+                    class="bg-slate-100 hover:bg-slate-200 text-slate-600 px-3 py-1.5 rounded-lg text-sm transition border border-slate-200">&#128193;
+                    Files</button>
                 <div class="relative" id="downloadWrapper">
                     <button onclick="toggleDownloadMenu()" id="downloadBtn"
                         class="bg-slate-100 hover:bg-slate-200 text-slate-600 px-3 py-1.5 rounded-lg text-sm transition border border-slate-200">&#11015;
@@ -174,6 +360,9 @@
             </div>
         </header>
 
+        <!-- Active Filter Chips -->
+        <div id="filterChipsBar" class="hidden flex items-center gap-2 flex-wrap mb-3"></div>
+
         <!-- Sync Progress Bar -->
         <div id="syncBar" class="hidden mb-4 card rounded-xl p-4">
             <div class="flex items-center justify-between mb-2">
@@ -185,8 +374,10 @@
             </div>
         </div>
 
-        <!-- KPI Cards Row -->
-        <div class="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-3 mb-6" id="kpiGrid">
+        <!-- Highlighted KPI Cards -->
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-3" id="kpiHighlightRow"></div>
+        <!-- KPI Cards Row: 3 incomes | Closing Stock (tall) / 3 expenses -->
+        <div class="grid grid-cols-4 gap-3 mb-6 relative" id="kpiGrid" style="grid-template-rows: auto auto;">
             <!-- Filled dynamically -->
         </div>
 
@@ -223,9 +414,9 @@
             <div class="chart-container"><canvas id="chartTrend"></canvas></div>
         </div>
 
+        </div><!-- /mainContent -->
 
-
-    </div>
+    </div><!-- /app -->
 
     <!-- Analysis Drill-Down Overlay -->
     <div id="analysisPage" class="fixed inset-0 z-40 bg-slate-50 hidden overflow-y-auto">
@@ -257,6 +448,114 @@
                 </div>
                 <div class="chart-container" style="height:280px">
                     <canvas id="chartAnalysisTrend"></canvas>
+                </div>
+            </div>
+
+            <!-- Supplementary Data Insights (from uploaded Excel) -->
+            <div id="analysisSupplementary" class="hidden mt-4">
+                <div class="flex items-center gap-2 mb-3">
+                    <span class="w-2 h-2 rounded-full bg-teal-500"></span>
+                    <h3 class="text-sm font-semibold text-slate-700">Supplementary Data Insights</h3>
+                    <span id="suppPeriodBadge" class="text-xs text-teal-600 bg-teal-50 px-2 py-0.5 rounded-full"></span>
+                </div>
+                <!-- 8 KPI mini-cards -->
+                <div id="suppKpiGrid" class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4"></div>
+                <!-- Two-column: Dept chart + Doctor table -->
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-4">
+                    <div class="card rounded-xl p-4">
+                        <h4 class="text-xs font-semibold text-slate-500 uppercase mb-2">Department-wise Performance</h4>
+                        <div style="height:280px"><canvas id="chartSuppDept"></canvas></div>
+                    </div>
+                    <div class="card rounded-xl p-4 overflow-y-auto" style="max-height:340px">
+                        <h4 class="text-xs font-semibold text-slate-500 uppercase mb-2">Doctor-wise Revenue</h4>
+                        <div id="suppDoctorTable"></div>
+                    </div>
+                </div>
+                <!-- Weekly trend -->
+                <div class="card rounded-xl p-4">
+                    <h4 class="text-xs font-semibold text-slate-500 uppercase mb-2">Weekly Billing Trend</h4>
+                    <div style="height:250px"><canvas id="chartSuppWeekly"></canvas></div>
+                </div>
+            </div>
+
+            <!-- Pharma Supplementary Dashboard (revenue category) -->
+            <div id="pharmaSupplementary" class="hidden mt-4">
+                <div class="flex items-center gap-2 mb-3">
+                    <span class="w-2 h-2 rounded-full bg-teal-500"></span>
+                    <h3 class="text-sm font-semibold text-slate-700">Pharma Sales Insights</h3>
+                    <span id="pharmaPeriodBadge" class="text-xs text-teal-600 bg-teal-50 px-2 py-0.5 rounded-full"></span>
+                </div>
+                <!-- 6 KPI cards -->
+                <div id="pharmaKpiGrid" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 mb-4"></div>
+                <!-- Monthly Sales vs Profit Trend -->
+                <div class="card rounded-xl p-4 mb-4">
+                    <h4 class="text-xs font-semibold text-slate-500 uppercase mb-2">Monthly Sales vs Gross Profit</h4>
+                    <div style="height:280px"><canvas id="chartPharmaMonthly"></canvas></div>
+                </div>
+                <!-- Top Drugs: Revenue + Profit side by side -->
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-4">
+                    <div class="card rounded-xl p-4">
+                        <h4 class="text-xs font-semibold text-slate-500 uppercase mb-2">Top 20 Drugs by Revenue</h4>
+                        <div style="height:400px"><canvas id="chartPharmaDrugRevenue"></canvas></div>
+                    </div>
+                    <div class="card rounded-xl p-4">
+                        <h4 class="text-xs font-semibold text-slate-500 uppercase mb-2">Top 20 Drugs by Gross Profit</h4>
+                        <div style="height:400px"><canvas id="chartPharmaDrugProfit"></canvas></div>
+                    </div>
+                </div>
+                <!-- Doctor/Referred-by Revenue -->
+                <div id="pharmaDoctorCard" class="card rounded-xl p-4 hidden">
+                    <h4 class="text-xs font-semibold text-slate-500 uppercase mb-2">Doctor / Referred-by Revenue</h4>
+                    <div style="height:300px"><canvas id="chartPharmaDoctorRev"></canvas></div>
+                </div>
+            </div>
+
+            <!-- Closing Stock Supplementary Dashboard -->
+            <div id="closingStockSupplementary" class="hidden mt-4">
+                <div class="flex items-center gap-2 mb-3">
+                    <span class="w-2 h-2 rounded-full bg-indigo-500"></span>
+                    <h3 class="text-sm font-semibold text-slate-700">Closing Stock Insights</h3>
+                    <span id="cstkPeriodBadge" class="text-xs text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded-full"></span>
+                </div>
+                <!-- 6 KPI mini-cards -->
+                <div id="cstkKpiGrid" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 mb-4"></div>
+                <!-- Expiry section: Doughnut + Table -->
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-4">
+                    <div class="card rounded-xl p-4">
+                        <h4 class="text-xs font-semibold text-slate-500 uppercase mb-2">Stock Expiry Breakdown</h4>
+                        <div style="height:280px"><canvas id="chartCstkExpiry"></canvas></div>
+                    </div>
+                    <div class="card rounded-xl p-4 overflow-y-auto" style="max-height:340px">
+                        <h4 class="text-xs font-semibold text-slate-500 uppercase mb-2">Expired &amp; Near-Expiry Batches</h4>
+                        <div id="cstkExpiryTable"></div>
+                    </div>
+                </div>
+                <!-- Stockist & Manufacturer bar charts -->
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-4">
+                    <div class="card rounded-xl p-4">
+                        <h4 class="text-xs font-semibold text-slate-500 uppercase mb-2">Top Stockists by Stock Value</h4>
+                        <div style="height:400px"><canvas id="chartCstkStockist"></canvas></div>
+                    </div>
+                    <div class="card rounded-xl p-4">
+                        <h4 class="text-xs font-semibold text-slate-500 uppercase mb-2">Top Manufacturers by Stock Value</h4>
+                        <div style="height:400px"><canvas id="chartCstkManufacturer"></canvas></div>
+                    </div>
+                </div>
+                <!-- Category & Slow-Moving -->
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-4">
+                    <div class="card rounded-xl p-4">
+                        <h4 class="text-xs font-semibold text-slate-500 uppercase mb-2">Product Category Distribution</h4>
+                        <div style="height:280px"><canvas id="chartCstkCategory"></canvas></div>
+                    </div>
+                    <div class="card rounded-xl p-4 overflow-y-auto" style="max-height:340px">
+                        <h4 class="text-xs font-semibold text-slate-500 uppercase mb-2">Slow-Moving Stock (Received &gt;1yr ago)</h4>
+                        <div id="cstkSlowMovingTable"></div>
+                    </div>
+                </div>
+                <!-- Monthly Comparison -->
+                <div id="cstkMonthlyCard" class="card rounded-xl p-4 mb-4 hidden">
+                    <h4 class="text-xs font-semibold text-slate-500 uppercase mb-2">Monthly Stock Comparison</h4>
+                    <div style="height:280px"><canvas id="chartCstkMonthly"></canvas></div>
                 </div>
             </div>
         </div>
@@ -383,6 +682,84 @@
         </div>
     </div>
 
+    <!-- File Manager Modal -->
+    <div id="fileManagerModal" class="fixed inset-0 bg-black/30 hidden z-50 flex items-center justify-center"
+         onclick="if(event.target===this)closeFileManager()">
+        <div class="bg-white rounded-2xl p-6 w-[640px] max-h-[85vh] overflow-y-auto shadow-xl border border-slate-200"
+             onclick="event.stopPropagation()">
+            <!-- Header -->
+            <div class="flex items-center justify-between mb-5">
+                <h2 class="text-lg font-bold text-slate-800">&#128193; File Manager</h2>
+                <button onclick="closeFileManager()"
+                    class="text-slate-400 hover:text-slate-600 text-xl leading-none">&times;</button>
+            </div>
+            <!-- Controls Row: Company + Category -->
+            <div class="grid grid-cols-2 gap-3 mb-5">
+                <div>
+                    <label class="block text-xs text-slate-500 mb-1 font-medium">Company</label>
+                    <select id="fmCompany" onchange="loadFileManagerGrid()"
+                        class="w-full rounded-lg px-3 py-2 text-sm border border-slate-200 bg-white"></select>
+                </div>
+                <div>
+                    <label class="block text-xs text-slate-500 mb-1 font-medium">Category</label>
+                    <select id="fmCategory" onchange="loadFileManagerGrid()"
+                        class="w-full rounded-lg px-3 py-2 text-sm border border-slate-200 bg-white"></select>
+                </div>
+            </div>
+            <!-- FY Label with nav -->
+            <div class="flex items-center justify-between mb-3">
+                <p class="text-sm font-semibold text-slate-600" id="fmFYLabel">FY 2024-25</p>
+                <div class="flex gap-1">
+                    <button onclick="fmShiftFY(-1)" class="text-slate-400 hover:text-slate-700 px-2 py-0.5 rounded text-sm">&#9664;</button>
+                    <button onclick="fmShiftFY(1)" class="text-slate-400 hover:text-slate-700 px-2 py-0.5 rounded text-sm">&#9654;</button>
+                </div>
+            </div>
+            <!-- Month Calendar Grid -->
+            <div id="fmMonthGrid" class="grid grid-cols-6 gap-2 mb-5"></div>
+            <!-- Detail Panel -->
+            <div id="fmDetailPanel" class="hidden border-t border-slate-200 pt-4">
+                <h4 class="text-sm font-semibold text-slate-700 mb-3" id="fmDetailTitle">April 2024</h4>
+                <!-- State A: No file uploaded -->
+                <div id="fmUploadZone" class="hidden">
+                    <div id="fmDropZone"
+                        class="border-2 border-dashed border-slate-300 rounded-xl p-6 text-center cursor-pointer hover:border-emerald-400 hover:bg-emerald-50/30 transition"
+                        onclick="document.getElementById('fmFileInput').click()">
+                        <p class="text-2xl mb-1">&#128196;</p>
+                        <p class="text-sm text-slate-500">Click to select .xlsx file</p>
+                        <p class="text-xs text-slate-400 mt-1" id="fmDropFileName"></p>
+                    </div>
+                    <input type="file" id="fmFileInput" accept=".xlsx,.xls" class="hidden" onchange="onFmFileSelected(this)">
+                    <button id="fmUploadBtn" onclick="submitFmUpload()" disabled
+                        class="w-full mt-3 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white py-2 rounded-lg text-sm font-medium transition">
+                        Upload &amp; Process
+                    </button>
+                </div>
+                <!-- State B: File exists -->
+                <div id="fmFileInfo" class="hidden">
+                    <div class="bg-slate-50 rounded-xl p-4">
+                        <div class="flex items-center gap-3">
+                            <div class="w-10 h-10 rounded-lg bg-emerald-100 flex items-center justify-center text-emerald-600 text-lg flex-shrink-0">&#9989;</div>
+                            <div class="flex-1 min-w-0">
+                                <p class="text-sm font-medium text-slate-700 truncate" id="fmFileName"></p>
+                                <p class="text-xs text-slate-400" id="fmFileMeta"></p>
+                            </div>
+                        </div>
+                        <div class="flex gap-2 mt-3">
+                            <button onclick="fmReplaceFile()"
+                                class="flex-1 bg-blue-50 hover:bg-blue-100 text-blue-700 py-1.5 rounded-lg text-sm font-medium transition border border-blue-200">
+                                Replace</button>
+                            <button onclick="fmDeleteFile()"
+                                class="flex-1 bg-red-50 hover:bg-red-100 text-red-600 py-1.5 rounded-lg text-sm font-medium transition border border-red-200">
+                                Delete</button>
+                        </div>
+                    </div>
+                </div>
+                <!-- Upload Result -->
+                <div id="fmUploadResult" class="hidden mt-3"></div>
+            </div>
+        </div>
+    </div>
+
     <script>
         const API = 'http://localhost:3456/api';
         let charts = {};
@@ -400,9 +777,9 @@
         function fmt(num) {
             if (num === undefined || num === null) return '\u20B90';
             const abs = Math.abs(num);
-            if (abs >= 10000000) return '\u20B9' + (num / 10000000).toFixed(2) + ' Cr';
-            if (abs >= 100000) return '\u20B9' + (num / 100000).toFixed(2) + ' L';
-            if (abs >= 1000) return '\u20B9' + (num / 1000).toFixed(1) + ' K';
+            if (abs >= 10000000) return '\u20B9' + parseFloat((num / 10000000).toFixed(2)) + ' Cr';
+            if (abs >= 100000) return '\u20B9' + parseFloat((num / 100000).toFixed(2)) + ' L';
+            if (abs >= 1000) return '\u20B9' + parseFloat((num / 1000).toFixed(1)) + ' K';
             return '\u20B9' + num.toFixed(0);
         }
 
@@ -413,35 +790,119 @@
         }
 
         // ===== KPI CARDS =====
-        function renderKPIs(data) {
+        function subtractYear(dateStr) {
+            const d = new Date(dateStr);
+            d.setFullYear(d.getFullYear() - 1);
+            return d.toISOString().slice(0, 10);
+        }
+
+        function detectPeriodType(from, to) {
+            const days = Math.round((new Date(to) - new Date(from)) / 86400000);
+            if (days <= 10) return { label: 'WoW', unit: 'week' };
+            if (days <= 45) return { label: 'MoM', unit: 'month' };
+            if (days <= 100) return { label: 'QoQ', unit: 'quarter' };
+            return { label: 'YoY', unit: 'year' };
+        }
+
+        function subtractPeriod(dateStr, unit) {
+            const d = new Date(dateStr);
+            if (unit === 'week') d.setDate(d.getDate() - 7);
+            else if (unit === 'month') d.setMonth(d.getMonth() - 1);
+            else if (unit === 'quarter') d.setMonth(d.getMonth() - 3);
+            else d.setFullYear(d.getFullYear() - 1);
+            return d.toISOString().slice(0, 10);
+        }
+
+        function renderKPIs(data, prevData, periodLabel) {
+            const totalRevenue = (data.revenue || 0) + (data.directIncome || 0);
+            const prevTotalRevenue = prevData ? (prevData.revenue || 0) + (prevData.directIncome || 0) : null;
+
             const kpis = [
-                { label: 'Total Revenue', raw: data.revenue, value: fmt(data.revenue), accent: '#16a34a', onclick: "showAnalysis('revenue','Revenue Analysis')" },
-                { label: 'Direct Income', raw: data.directIncome, value: fmt(data.directIncome), accent: '#0d9488', onclick: "showAnalysis('directinc','Direct Income Analysis')" },
-                { label: 'Purchase', raw: data.purchase, value: fmt(data.purchase), accent: '#ea580c', onclick: "showAnalysis('purchase','Purchase Analysis')" },
-                { label: 'Direct Expenses', raw: data.directExpenses, value: fmt(data.directExpenses), accent: '#dc2626', onclick: "showAnalysis('directexp','Direct Expenses Analysis')" },
-                { label: 'Indirect Expenses', raw: data.indirectExpenses, value: fmt(data.indirectExpenses), accent: '#e11d48', onclick: "showAnalysis('indirectexp','Indirect Expenses Analysis')" },
-                { label: 'Indirect Income', raw: data.indirectIncome, value: fmt(data.indirectIncome), accent: '#65a30d', onclick: "showAnalysis('indirectinc','Indirect Income Analysis')" },
-                { label: 'Opening Stock', raw: data.openingStock, value: fmt(data.openingStock), accent: '#8b5cf6' },
-                { label: 'Closing Stock', raw: data.closingStock, value: fmt(data.closingStock), accent: '#6366f1' },
-                { label: 'Gross Profit', raw: data.grossProfit, value: fmt(data.grossProfit), accent: data.grossProfit >= 0 ? '#2563eb' : '#dc2626', onclick: "showAnalysis('grossprofit','Gross Profit Analysis')" },
-                { label: 'Net Profit', raw: data.netProfit, value: fmt(data.netProfit), accent: data.netProfit >= 0 ? '#7c3aed' : '#dc2626', onclick: "showAnalysis('netprofit','Net Profit Analysis')" },
-                { label: 'Receivables', raw: data.receivables, value: fmt(data.receivables), accent: '#d97706', onclick: "showAnalysis('receivable','Receivables Analysis')" },
-                { label: 'Payables', raw: data.payables, value: fmt(data.payables), accent: '#9333ea', onclick: "showAnalysis('payable','Payables Analysis')" },
-                { label: 'Cash & Bank', raw: data.cashBankBalance, value: fmt(data.cashBankBalance), accent: '#0284c7', onclick: "showAnalysis('cashbank','Cash & Bank Analysis')" },
-                { label: 'Loans', raw: data.loans, value: fmt(data.loans), accent: '#475569' },
+                { label: 'Total Revenue', raw: totalRevenue, prevRaw: prevTotalRevenue, value: fmt(totalRevenue), accent: '#1d4ed8', highlight: true, bg: '#d4edda' },
+                { label: 'Sales', raw: data.revenue, prevRaw: prevData?.revenue, value: fmt(data.revenue), accent: '#16a34a', onclick: "showAnalysis('revenue','Revenue Analysis')", uploadSlug: 'revenue' },
+                { label: 'Direct Income', raw: data.directIncome, prevRaw: prevData?.directIncome, value: fmt(data.directIncome), accent: '#0d9488', onclick: "showAnalysis('directinc','Direct Income Analysis')", uploadSlug: 'direct_income' },
+                { label: 'Purchase', raw: data.purchase, prevRaw: prevData?.purchase, value: fmt(data.purchase), accent: '#ea580c', onclick: "showAnalysis('purchase','Purchase Analysis')", uploadSlug: 'purchase' },
+                { label: 'Direct Expenses', raw: data.directExpenses, prevRaw: prevData?.directExpenses, value: fmt(data.directExpenses), accent: '#dc2626', onclick: "showAnalysis('directexp','Direct Expenses Analysis')", uploadSlug: 'direct_expenses' },
+                { label: 'Indirect Expenses', raw: data.indirectExpenses, prevRaw: prevData?.indirectExpenses, value: fmt(data.indirectExpenses), accent: '#e11d48', onclick: "showAnalysis('indirectexp','Indirect Expenses Analysis')", uploadSlug: 'indirect_expenses' },
+                { label: 'Indirect Income', raw: data.indirectIncome, prevRaw: prevData?.indirectIncome, value: fmt(data.indirectIncome), accent: '#65a30d', onclick: "showAnalysis('indirectinc','Indirect Income Analysis')", uploadSlug: 'indirect_income' },
+                { label: 'Closing Stock', raw: data.closingStock, prevRaw: prevData?.closingStock, value: fmt(data.closingStock), accent: '#6366f1', onclick: "showAnalysis('closingstock','Closing Stock Analysis')", uploadSlug: 'closing_stock' },
+                { label: 'Gross Profit', raw: data.grossProfit, prevRaw: prevData?.grossProfit, value: fmt(data.grossProfit), accent: data.grossProfit >= 0 ? '#2563eb' : '#dc2626', onclick: "showAnalysis('grossprofit','Gross Profit Analysis')", highlight: true, bg: '#dbe4ff' },
+                { label: 'Net Profit', raw: data.netProfit, prevRaw: prevData?.netProfit, value: fmt(data.netProfit), accent: data.netProfit >= 0 ? '#7c3aed' : '#dc2626', onclick: "showAnalysis('netprofit','Net Profit Analysis')", highlight: true, bg: '#e8dff5' },
+                { label: 'Cash & Bank', raw: data.cashBankBalance, prevRaw: prevData?.cashBankBalance, value: fmt(data.cashBankBalance), accent: '#0284c7', onclick: "showAnalysis('cashbank','Cash & Bank Analysis')", highlight: true, bg: '#d1fae5' },
             ];
 
             const visible = kpis.filter(k => k.raw != null && k.raw !== 0);
+            const highlighted = visible.filter(k => k.highlight);
+            const regular = visible.filter(k => !k.highlight);
 
-            document.getElementById('kpiGrid').innerHTML = visible.map(k => `
-                <div class="kpi-card p-4${k.onclick ? ' cursor-pointer' : ''}"
-                    style="border-left-color: ${k.accent}"
+            const pLabel = periodLabel || 'YoY';
+            function changeBadge(k) {
+                if (k.prevRaw == null || k.prevRaw === 0) return '';
+                const pct = ((k.raw - k.prevRaw) / Math.abs(k.prevRaw)) * 100;
+                const up = pct >= 0;
+                return `<span class="text-xs font-semibold px-1.5 py-0.5 rounded-full ${up ? 'text-emerald-600 bg-emerald-50' : 'text-red-600 bg-red-50'}">${up ? '&#8593;' : '&#8595;'} ${up ? '+' : ''}${pct.toFixed(0)}% ${pLabel}</span>`;
+            }
+
+            // Highlighted cards (large, colored)
+            document.getElementById('kpiHighlightRow').innerHTML = highlighted.map(k => `
+                <div class="kpi-card-lg p-5 relative${k.onclick ? ' cursor-pointer' : ''}"
+                    style="border-left-color: ${k.accent}; background: ${k.bg || '#ffffff'}"
                     ${k.onclick ? `onclick="${k.onclick}"` : ''}>
-                    <p class="text-xs font-medium text-slate-500 uppercase tracking-wide mb-1">${k.label}</p>
-                    <p class="text-xl font-bold text-slate-800">${k.value}</p>
-                    ${k.onclick ? '<p class="text-xs text-slate-400 mt-1.5">Click for details &#8594;</p>' : ''}
+                    <div class="flex items-center justify-between mb-1">
+                        <p class="text-xs font-medium text-slate-500 uppercase tracking-wide">${k.label}</p>
+                        ${changeBadge(k)}
+                    </div>
+                    <div class="flex items-center justify-between">
+                        <p class="text-2xl font-bold text-slate-800">${k.value}</p>
+                        ${k.onclick ? '<span class="text-slate-300 text-lg ml-2">&#10095;</span>' : ''}
+                    </div>
                 </div>
             `).join('');
+
+            // Regular cards — fixed layout: incomes row 1, expenses row 2, closing stock spans both
+            const incomeLabels = ['Sales', 'Direct Income', 'Indirect Income'];
+            const expenseLabels = ['Purchase', 'Direct Expenses', 'Indirect Expenses'];
+            const incomes = incomeLabels.map(l => regular.find(k => k.label === l)).filter(Boolean);
+            const expenses = expenseLabels.map(l => regular.find(k => k.label === l)).filter(Boolean);
+            const closingStock = regular.find(k => k.label === 'Closing Stock');
+
+            function regularCard(k) {
+                return `<div class="kpi-card px-3 py-2 relative${k.onclick ? ' cursor-pointer' : ''}"
+                    style="border-left-color: ${k.accent}"
+                    ${k.onclick ? `onclick="${k.onclick}"` : ''}>
+                    <div class="flex items-center justify-between">
+                        <p class="text-xs font-medium text-slate-500 uppercase tracking-wide">${k.label}</p>
+                        ${changeBadge(k)}
+                    </div>
+                    <div class="flex items-center justify-between">
+                        <p class="text-xl font-bold text-slate-800">${k.value}</p>
+                        ${k.onclick ? '<span class="text-slate-300 text-base ml-2">&#10095;</span>' : ''}
+                    </div>
+                </div>`;
+            }
+
+            let gridHtml = '';
+            // Row 1: 3 incomes
+            gridHtml += incomes.map(k => regularCard(k)).join('');
+            // Closing Stock spanning 2 rows (col 4, row 1-2)
+            if (closingStock) {
+                gridHtml += `<div class="kpi-card px-3 py-2 relative flex flex-col justify-center${closingStock.onclick ? ' cursor-pointer' : ''}"
+                    style="border-left-color: ${closingStock.accent}; grid-column: 4; grid-row: 1 / 3;"
+                    ${closingStock.onclick ? `onclick="${closingStock.onclick}"` : ''}>
+                    <div class="flex items-center justify-between">
+                        <p class="text-xs font-medium text-slate-500 uppercase tracking-wide">${closingStock.label}</p>
+                        ${changeBadge(closingStock)}
+                    </div>
+                    <div class="flex items-center justify-between">
+                        <p class="text-xl font-bold text-slate-800">${closingStock.value}</p>
+                        ${closingStock.onclick ? '<span class="text-slate-300 text-base ml-2">&#10095;</span>' : ''}
+                    </div>
+                </div>`;
+            }
+            // Row 2: 3 expenses
+            gridHtml += expenses.map(k => regularCard(k)).join('');
+
+            document.getElementById('kpiGrid').innerHTML = gridHtml;
         }
 
         // ===== CHART HELPERS =====
@@ -457,9 +918,12 @@
             pieColors: ['#6C9BD2', '#4ECDC4', '#F4A261', '#E07A7A', '#A78BFA', '#45B7D1', '#E88DB6', '#81C784', '#F0C040', '#7C7CF0', '#5BBFBA', '#D4A373', '#90BE6D', '#C7A0D4', '#6DAACC']
         };
 
+        // Register datalabels plugin globally
+        Chart.register(ChartDataLabels);
+
         const defaultChartOpts = {
             responsive: true, maintainAspectRatio: false,
-            plugins: { legend: { labels: { color: '#475569', font: { size: 11, family: 'Inter' } } } },
+            plugins: { legend: { labels: { color: '#475569', font: { size: 11, family: 'Inter' } } }, datalabels: { display: false } },
             scales: {
                 x: { ticks: { color: '#64748b', font: { size: 10 } }, grid: { color: 'rgba(226,232,240,0.6)' } },
                 y: { ticks: { color: '#64748b', font: { size: 10 }, callback: v => fmt(v) }, grid: { color: 'rgba(226,232,240,0.5)' } }
@@ -470,7 +934,14 @@
         const horizBarOpts = {
             responsive: true, maintainAspectRatio: false,
             indexAxis: 'y',
-            plugins: { legend: { display: false } },
+            plugins: {
+                legend: { display: false },
+                datalabels: {
+                    anchor: 'end', align: 'right', clamp: true,
+                    color: '#475569', font: { size: 10, weight: '600' },
+                    formatter: v => fmt(v)
+                }
+            },
             scales: {
                 x: { ticks: { color: '#64748b', font: { size: 10 }, callback: v => fmt(v) }, grid: { color: 'rgba(226,232,240,0.5)' } },
                 y: { ticks: { color: '#475569', font: { size: 10 } }, grid: { display: false } }
@@ -604,7 +1075,7 @@
                 options: {
                     responsive: true, maintainAspectRatio: false,
                     cutout: '50%',
-                    plugins: { legend: { position: 'right', labels: { color: '#475569', font: { size: 10, family: 'Inter' }, padding: 10, usePointStyle: true, pointStyle: 'circle' } } }
+                    plugins: { legend: { position: 'right', labels: { color: '#475569', font: { size: 10, family: 'Inter' }, padding: 10, usePointStyle: true, pointStyle: 'circle' } }, datalabels: { display: false } }
                 },
                 plugins: [doughnutShadowPlugin]
             });
@@ -640,55 +1111,102 @@
             loadDashboard();
         }
 
-        // ===== GEOGRAPHIC FILTER HELPERS =====
+        // ===== GEOGRAPHIC FILTER HELPERS (sidebar dropdowns) =====
+        const geoState = { type: 'All', state: '', city: '', location: '' };
+
         function getGeoFilterParams() {
-            const state    = document.getElementById('filterState')?.value    || '';
-            const city     = document.getElementById('filterCity')?.value     || '';
-            const location = document.getElementById('filterLocation')?.value || '';
-            const type     = document.getElementById('filterType')?.value     || 'All';
-            return `state=${encodeURIComponent(state)}&city=${encodeURIComponent(city)}&location=${encodeURIComponent(location)}&type=${encodeURIComponent(type)}`;
+            return `state=${encodeURIComponent(geoState.state)}&city=${encodeURIComponent(geoState.city)}&location=${encodeURIComponent(geoState.location)}&type=${encodeURIComponent(geoState.type)}`;
         }
 
-        function populateSelect(id, values, allLabel) {
-            const sel = document.getElementById(id);
-            const prev = sel.value;
-            sel.innerHTML = `<option value="">${allLabel}</option>`;
+        function toggleGeoSelect(el, filter) {
+            geoState[filter] = el.value;
+            if (filter === 'state') {
+                geoState.city = ''; geoState.location = '';
+                refreshCityButtons();
+            } else if (filter === 'city') {
+                geoState.location = '';
+                refreshLocationButtons();
+            }
+            renderFilterChips();
+            loadDashboard();
+        }
+
+        function clearGeoFilter(filter) {
+            if (filter === 'type') { geoState.type = 'All'; document.getElementById('typeSelect').value = 'All'; }
+            else if (filter === 'state') {
+                geoState.state = ''; geoState.city = ''; geoState.location = '';
+                document.getElementById('stateSelect').value = '';
+                refreshCityButtons();
+            } else if (filter === 'city') {
+                geoState.city = ''; geoState.location = '';
+                document.getElementById('citySelect').value = '';
+                refreshLocationButtons();
+            } else if (filter === 'location') {
+                geoState.location = '';
+                document.getElementById('locationSelect').value = '';
+            }
+            renderFilterChips();
+            loadDashboard();
+        }
+
+        function renderFilterChips() {
+            const bar = document.getElementById('filterChipsBar');
+            const chips = [];
+            if (geoState.type && geoState.type !== 'All') {
+                chips.push({ label: 'Type', value: geoState.type, filter: 'type' });
+            }
+            if (geoState.state) chips.push({ label: 'State', value: geoState.state, filter: 'state' });
+            if (geoState.city) chips.push({ label: 'City', value: geoState.city, filter: 'city' });
+            if (geoState.location) chips.push({ label: 'Location', value: geoState.location, filter: 'location' });
+
+            if (!chips.length) { bar.classList.add('hidden'); bar.innerHTML = ''; return; }
+            bar.classList.remove('hidden');
+            bar.innerHTML = chips.map(c => `
+                <span class="filter-chip">
+                    <span class="filter-chip-label">${c.label}:</span> ${c.value}
+                    <button class="filter-chip-close" onclick="clearGeoFilter('${c.filter}')" title="Remove">&times;</button>
+                </span>
+            `).join('');
+        }
+
+        function renderSelectOptions(selectId, values, filterName) {
+            const sel = document.getElementById(selectId);
+            const allValue = filterName === 'type' ? 'All' : '';
+            sel.innerHTML = '';
+            const allOpt = document.createElement('option');
+            allOpt.value = allValue;
+            allOpt.textContent = 'All';
+            sel.appendChild(allOpt);
             values.forEach(v => {
                 const opt = document.createElement('option');
-                opt.value = v; opt.textContent = v;
+                opt.value = v;
+                opt.textContent = v;
                 sel.appendChild(opt);
             });
-            if (prev && [...sel.options].some(o => o.value === prev)) sel.value = prev;
+            sel.value = geoState[filterName];
         }
 
         async function loadGeoFilters() {
             const states = await api('/filters/states') || [];
-            populateSelect('filterState', states, 'All States');
-            // Also refresh city/location for current selection
-            await onStateChange(false);
+            renderSelectOptions('stateSelect', states, 'state');
+            await refreshCityButtons();
         }
 
-        async function onStateChange(triggerLoad = true) {
-            const state = document.getElementById('filterState').value;
-            const cities = await api(`/filters/cities?state=${encodeURIComponent(state)}`) || [];
-            populateSelect('filterCity', cities, 'All Cities');
-            populateSelect('filterLocation', [], 'All Locations');
-            if (triggerLoad) loadDashboard();
+        async function refreshCityButtons() {
+            const cities = await api(`/filters/cities?state=${encodeURIComponent(geoState.state)}`) || [];
+            renderSelectOptions('citySelect', cities, 'city');
+            await refreshLocationButtons();
         }
 
-        async function onCityChange(triggerLoad = true) {
-            const state = document.getElementById('filterState').value;
-            const city  = document.getElementById('filterCity').value;
-            const locs  = await api(`/filters/locations?state=${encodeURIComponent(state)}&city=${encodeURIComponent(city)}`) || [];
-            populateSelect('filterLocation', locs, 'All Locations');
-            if (triggerLoad) loadDashboard();
+        async function refreshLocationButtons() {
+            const locs = await api(`/filters/locations?state=${encodeURIComponent(geoState.state)}&city=${encodeURIComponent(geoState.city)}`) || [];
+            renderSelectOptions('locationSelect', locs, 'location');
         }
-
-        async function onLocationChange() { loadDashboard(); }
 
         async function loadDashboard() {
-            const btn = document.querySelector('button[onclick="loadDashboard()"]');
-            if (btn) { btn.textContent = 'Loading...'; btn.disabled = true; }
+            const trigger = document.getElementById('dateRangeTrigger');
+            const savedTriggerVal = trigger.value;
+            trigger.value = 'Loading...';
             const from = document.getElementById('fromDate').value;
             const to = document.getElementById('toDate').value;
             const geoQ = getGeoFilterParams();
@@ -698,27 +1216,29 @@
             const ytd = getYTDDates();
             const trendQ = `${geoQ}&fromDate=${ytd.from}&toDate=${ytd.to}`;
 
-            const [kpi, trend, topRev, topDirectExp, topIndirectExp] = await Promise.all([
+            // Previous period for comparison (YoY / QoQ / MoM / WoW based on range)
+            const period = detectPeriodType(from, to);
+            const prevQ = `${geoQ}&fromDate=${subtractPeriod(from, period.unit)}&toDate=${subtractPeriod(to, period.unit)}`;
+
+            const [kpi, prevKpi, trend, topRev, topDirectExp, topIndirectExp] = await Promise.all([
                 api(`/dashboard/kpi?${q}`),
+                api(`/dashboard/kpi?${prevQ}`),
                 api(`/dashboard/monthly-trend?${trendQ}`),
                 api(`/dashboard/top-revenue?${q}`),
                 api(`/dashboard/top-direct-expenses?${q}`),
                 api(`/dashboard/top-indirect-expenses?${q}`)
             ]);
 
-            if (kpi && !kpi.error) { cachedKpi = kpi; renderKPIs(kpi); }
+            if (kpi && !kpi.error) { cachedKpi = kpi; renderKPIs(kpi, prevKpi?.error ? null : prevKpi, period.label); }
             renderTrendChart(trend?.length ? trend : []);
             renderTopRevenue(Array.isArray(topRev) ? topRev : []);
             renderTopDirectExp(Array.isArray(topDirectExp) ? topDirectExp : []);
             renderTopIndirectExp(Array.isArray(topIndirectExp) ? topIndirectExp : []);
-            if (btn) { btn.textContent = 'Apply'; btn.disabled = false; }
+            updateDateRangeLabel();  // restore trigger label from 'Loading...'
 
-            // Update header label
-            const state    = document.getElementById('filterState')?.value || '';
-            const city     = document.getElementById('filterCity')?.value || '';
-            const location = document.getElementById('filterLocation')?.value || '';
-            const type     = document.getElementById('filterType')?.value || '';
-            const label = [state, city, location, type].filter(Boolean).join(' › ') || 'All Companies';
+            // Update header label from geoState
+            const label = [geoState.state, geoState.city, geoState.location, geoState.type === 'All' ? '' : geoState.type]
+                .filter(Boolean).join(' › ') || 'All';
             document.getElementById('companyName').textContent = label;
         }
 
@@ -935,6 +1455,7 @@
 
         // ===== QUARTER SHORTCUTS =====
         let selectedQs = [];
+        let selectedMs = [];  // multi-select months (FY month numbers: 4=Apr...3=Mar)
 
         function getFyStartYear() {
             const today = new Date();
@@ -950,39 +1471,19 @@
             return { 1: `${fyYear}-06-30`, 2: `${fyYear}-09-30`, 3: `${fyYear}-12-31`, 4: `${fyYear + 1}-03-31` }[q];
         }
 
-        function toggleQuarter(q) {
-            if (selectedQs.length === 0) {
-                selectedQs = [q];
-            } else {
-                const min = Math.min(...selectedQs);
-                const max = Math.max(...selectedQs);
-                if (q === min - 1 || q === max + 1) {
-                    // Adjacent — extend selection
-                    const newMin = Math.min(q, min);
-                    const newMax = Math.max(q, max);
-                    selectedQs = Array.from({ length: newMax - newMin + 1 }, (_, i) => newMin + i);
-                } else {
-                    // Non-adjacent or same toggle — reset to just clicked
-                    selectedQs = [q];
-                }
-            }
-            applyQuarters();
-        }
+        // Legacy toggleQuarter — now delegates to sidebar version
+        function toggleQuarter(q) { toggleQuarterInSidebar(q); }
 
+        // Legacy applyQuarters — kept for compatibility, no longer calls loadDashboard
         function applyQuarters() {
             document.querySelectorAll('.q-btn').forEach(b => {
                 b.classList.toggle('active', selectedQs.includes(+b.dataset.q));
             });
-            const fyYear = getFyStartYear();
-            const min = Math.min(...selectedQs);
-            const max = Math.max(...selectedQs);
-            document.getElementById('fromDate').value = quarterFrom(min, fyYear);
-            document.getElementById('toDate').value = quarterTo(max, fyYear);
-            loadDashboard();
         }
 
         function clearQuarterSelection() {
             selectedQs = [];
+            selectedMs = [];
             document.querySelectorAll('.q-btn').forEach(b => b.classList.remove('active'));
         }
 
@@ -998,6 +1499,12 @@
 
             const plClassTypes = ['revenue', 'purchase', 'directexp', 'indirectexp', 'directinc', 'indirectinc'];
 
+            // Map classType to upload category slug for supplementary data
+            const classToUploadSlug = {
+                revenue: 'revenue', directinc: 'direct_income', purchase: 'purchase',
+                directexp: 'direct_expenses', indirectexp: 'indirect_expenses', indirectinc: 'indirect_income'
+            };
+
             if (plClassTypes.includes(type)) {
                 // Hierarchical drill-down for P&L class types
                 analysisIsGrouped = true;
@@ -1005,6 +1512,12 @@
                 analysisBaseParams = { classType: type, geoQ: getGeoFilterParams(), fromDate: from, toDate: to };
                 document.getElementById('analysisTrendCard').classList.remove('hidden');
                 await loadGroupLevel(null, title);
+                // Load supplementary analytics from uploaded Excel data (if any)
+                if (type === 'revenue') {
+                    await loadPharmaSupplementary();
+                } else if (classToUploadSlug[type]) {
+                    await loadSupplementaryAnalytics(classToUploadSlug[type]);
+                }
             } else if (type === 'cashbank') {
                 // Hierarchical drill-down for Cash & Bank
                 analysisIsGrouped = true;
@@ -1101,6 +1614,14 @@
                 const data = await api(`/dashboard/payable-ageing?${getGeoFilterParams()}`);
                 const rows = data?.map(r => ({ name: r.party_name, amount: r.total })) || [];
                 renderFlatView(rows);
+            } else if (type === 'closingstock') {
+                // Closing Stock Analysis — entirely from uploaded data
+                analysisIsGrouped = false;
+                analysisNavStack = [];
+                document.getElementById('analysisTrendCard').classList.add('hidden');
+                // Hide the Tally chart/table grid (not applicable for uploaded stock data)
+                document.getElementById('analysisChartWrap').closest('.grid').classList.add('hidden');
+                await loadClosingStockSupplementary();
             } else {
                 analysisIsGrouped = false;
                 document.getElementById('analysisTrendCard').classList.add('hidden');
@@ -1197,6 +1718,23 @@
             document.getElementById('analysisBreadcrumb').innerHTML = '';
             destroyChart('analysis');
             destroyChart('analysisTrend');
+            destroyChart('suppDept');
+            destroyChart('suppWeekly');
+            destroyChart('pharmaMonthly');
+            destroyChart('pharmaDrugRevenue');
+            destroyChart('pharmaDrugProfit');
+            destroyChart('pharmaDoctorRev');
+            // Closing stock charts
+            destroyChart('cstkExpiry');
+            destroyChart('cstkStockist');
+            destroyChart('cstkManufacturer');
+            destroyChart('cstkCategory');
+            destroyChart('cstkMonthly');
+            document.getElementById('analysisSupplementary').classList.add('hidden');
+            document.getElementById('pharmaSupplementary').classList.add('hidden');
+            document.getElementById('closingStockSupplementary').classList.add('hidden');
+            // Re-show the chart/table grid (hidden for closing stock analysis)
+            document.getElementById('analysisChartWrap').closest('.grid').classList.remove('hidden');
             analysisNavStack = [];
             analysisIsGrouped = false;
             analysisTrendData = null;
@@ -1291,7 +1829,7 @@
                 charts['analysisTrend'] = new Chart(canvas, {
                     type: 'bar',
                     data: { labels, datasets: [{ label: 'Amount', data: analysisTrendData.map(d => d.amount), backgroundColor: grad, borderRadius: 6 }] },
-                    options: { ...defaultChartOpts, plugins: { legend: { display: false } } }
+                    options: { ...defaultChartOpts, plugins: { ...defaultChartOpts.plugins, legend: { display: false } } }
                 });
             }
         }
@@ -1335,7 +1873,7 @@
                 },
                 options: {
                     responsive: true, maintainAspectRatio: false,
-                    plugins: { legend: { labels: { color: '#475569', font: { size: 11, family: 'Inter' } } } },
+                    plugins: { legend: { labels: { color: '#475569', font: { size: 11, family: 'Inter' } } }, datalabels: { display: false } },
                     scales: {
                         x: { ticks: { color: '#64748b', font: { size: 10 } }, grid: { color: 'rgba(226,232,240,0.6)' } },
                         y: { position: 'left', ticks: { color: '#64748b', font: { size: 10 }, callback: v => fmt(v) }, grid: { color: 'rgba(226,232,240,0.5)' } },
@@ -1456,6 +1994,7 @@
                     layout: { padding: 4 },
                     plugins: {
                         legend: { display: false },
+                        datalabels: { display: false },
                         tooltip: {
                             backgroundColor: 'rgba(15,23,42,0.92)',
                             titleColor: '#f1f5f9',
@@ -1642,16 +2181,1352 @@
                 </table>`;
         }
 
+        // ===== SUPPLEMENTARY ANALYTICS (from uploaded Excel) =====
+        async function loadSupplementaryAnalytics(category) {
+            const from = document.getElementById('fromDate').value;
+            const to = document.getElementById('toDate').value;
+            const suppDiv = document.getElementById('analysisSupplementary');
+            try {
+                const data = await api(`/upload/analytics?category=${category}&${getGeoFilterParams()}&fromDate=${from}&toDate=${to}`);
+                if (!data || !data.hasData) {
+                    suppDiv.classList.add('hidden');
+                    return;
+                }
+                suppDiv.classList.remove('hidden');
+
+                // Period badge
+                const badge = document.getElementById('suppPeriodBadge');
+                badge.textContent = `${data.uploadCount} file(s) \u2022 ${data.periodMonths.join(', ')}`;
+
+                renderSuppKPIs(data.kpis);
+                renderSuppDeptChart(data.departments);
+                renderSuppDoctorTable(data.doctors);
+                renderSuppWeeklyTrend(data.weeklyTrend);
+            } catch (e) {
+                console.error('Supplementary analytics error:', e);
+                suppDiv.classList.add('hidden');
+            }
+        }
+
+        function renderSuppKPIs(k) {
+            const cards = [
+                { label: 'Total Billed', value: fmt(k.totalBilled), accent: '#10b981' },
+                { label: 'Total Collections', value: fmt(k.totalCollections), accent: '#3b82f6' },
+                { label: 'Collection Rate', value: k.collectionRate.toFixed(1) + '%', accent: '#14b8a6' },
+                { label: 'Total Orders', value: k.totalOrders.toLocaleString('en-IN'), accent: '#8b5cf6' },
+                { label: 'Unique Patients', value: k.uniquePatients.toLocaleString('en-IN'), accent: '#6366f1' },
+                { label: 'Avg. Billing', value: fmt(k.avgBillingValue), accent: '#f59e0b' },
+                { label: 'Total Returns', value: k.totalReturns.toLocaleString('en-IN'), accent: '#ef4444' },
+                { label: 'Total Refunds', value: fmt(k.totalRefunds), accent: '#f43f5e' },
+            ];
+            document.getElementById('suppKpiGrid').innerHTML = cards.map(c => `
+                <div class="bg-white rounded-lg border border-slate-200 p-3 border-l-4" style="border-left-color: ${c.accent}">
+                    <p class="text-[10px] font-medium text-slate-500 uppercase tracking-wide">${c.label}</p>
+                    <p class="text-lg font-bold text-slate-800 mt-0.5">${c.value}</p>
+                </div>
+            `).join('');
+        }
+
+        function renderSuppDeptChart(departments) {
+            destroyChart('suppDept');
+            const canvas = document.getElementById('chartSuppDept');
+            if (!departments?.length) {
+                canvas.parentElement.innerHTML = '<p class="text-slate-400 text-center py-12 text-sm">No department data</p>';
+                return;
+            }
+            const labels = departments.map(d => d.name.length > 25 ? d.name.slice(0, 22) + '...' : d.name);
+            const values = departments.map(d => d.total);
+            const colors = departments.map((_, i) => chartColors.pieColors[i % chartColors.pieColors.length]);
+
+            charts['suppDept'] = new Chart(canvas, {
+                type: 'bar',
+                data: {
+                    labels,
+                    datasets: [{
+                        label: 'Revenue',
+                        data: values,
+                        backgroundColor: colors,
+                        borderRadius: 4,
+                        barThickness: 22
+                    }]
+                },
+                options: {
+                    ...horizBarOpts,
+                    plugins: { ...horizBarOpts.plugins, legend: { display: false } }
+                }
+            });
+        }
+
+        function renderSuppDoctorTable(doctors) {
+            const wrap = document.getElementById('suppDoctorTable');
+            if (!doctors?.length) {
+                wrap.innerHTML = '<p class="text-slate-400 text-center py-8 text-sm">No doctor data</p>';
+                return;
+            }
+            const total = doctors.reduce((s, d) => s + d.total, 0);
+            wrap.innerHTML = `
+                <table class="w-full text-sm">
+                    <thead><tr class="border-b-2 border-slate-200">
+                        <th class="text-left py-2 px-1 text-slate-500 font-semibold text-[10px] uppercase tracking-wide">Doctor</th>
+                        <th class="text-right py-2 px-1 text-slate-500 font-semibold text-[10px] uppercase tracking-wide">Revenue</th>
+                        <th class="text-right py-2 px-1 text-slate-500 font-semibold text-[10px] uppercase tracking-wide">Items</th>
+                        <th class="text-right py-2 px-1 text-slate-500 font-semibold text-[10px] uppercase tracking-wide">Share</th>
+                    </tr></thead>
+                    <tbody>
+                        ${doctors.slice(0, 20).map(d => {
+                            const pct = total ? (d.total / total * 100).toFixed(1) : '0';
+                            return `<tr class="border-b border-slate-100">
+                                <td class="py-1.5 px-1 text-slate-700 truncate max-w-[140px]" title="${d.name}">${d.name}</td>
+                                <td class="py-1.5 px-1 text-right text-slate-700 font-medium whitespace-nowrap">${fmt(d.total)}</td>
+                                <td class="py-1.5 px-1 text-right text-slate-500">${d.itemCount}</td>
+                                <td class="py-1.5 px-1 text-right text-slate-500">${pct}%</td>
+                            </tr>`;
+                        }).join('')}
+                    </tbody>
+                    <tfoot><tr class="border-t-2 border-slate-300">
+                        <td class="py-2 px-1 font-bold text-slate-800">Total</td>
+                        <td class="py-2 px-1 text-right font-bold text-slate-800">${fmt(total)}</td>
+                        <td class="py-2 px-1 text-right font-bold text-slate-800">${doctors.reduce((s, d) => s + d.itemCount, 0)}</td>
+                        <td class="py-2 px-1 text-right font-bold text-slate-800">100%</td>
+                    </tr></tfoot>
+                </table>`;
+        }
+
+        function renderSuppWeeklyTrend(weekly) {
+            destroyChart('suppWeekly');
+            const canvas = document.getElementById('chartSuppWeekly');
+            if (!weekly?.length) {
+                canvas.parentElement.innerHTML = '<p class="text-slate-400 text-center py-12 text-sm">No weekly data</p>';
+                return;
+            }
+            const labels = weekly.map(w => w.label);
+            charts['suppWeekly'] = new Chart(canvas, {
+                type: 'bar',
+                data: {
+                    labels,
+                    datasets: [
+                        {
+                            label: 'Billed',
+                            data: weekly.map(w => w.billed),
+                            backgroundColor: 'rgba(16, 185, 129, 0.6)',
+                            borderRadius: 4,
+                            order: 2
+                        },
+                        {
+                            label: 'Collected',
+                            data: weekly.map(w => w.collected),
+                            type: 'line',
+                            borderColor: '#3b82f6',
+                            backgroundColor: 'rgba(59, 130, 246, 0.1)',
+                            borderWidth: 2,
+                            pointRadius: 3,
+                            pointBackgroundColor: '#3b82f6',
+                            fill: true,
+                            tension: 0.3,
+                            order: 1
+                        }
+                    ]
+                },
+                options: {
+                    ...defaultChartOpts,
+                    plugins: {
+                        legend: { labels: { color: '#475569', font: { size: 11, family: 'Inter' }, usePointStyle: true, pointStyle: 'circle' } },
+                        datalabels: { display: false }
+                    }
+                }
+            });
+        }
+
+        // ===== PHARMA SUPPLEMENTARY DASHBOARD =====
+        async function loadPharmaSupplementary() {
+            const from = document.getElementById('fromDate').value;
+            const to = document.getElementById('toDate').value;
+            const pharmaDiv = document.getElementById('pharmaSupplementary');
+            const suppDiv = document.getElementById('analysisSupplementary');
+            try {
+                const data = await api(`/upload/pharma-analytics?category=revenue&${getGeoFilterParams()}&fromDate=${from}&toDate=${to}`);
+                if (!data || !data.hasData) {
+                    pharmaDiv.classList.add('hidden');
+                    return;
+                }
+                suppDiv.classList.add('hidden');
+                pharmaDiv.classList.remove('hidden');
+
+                document.getElementById('pharmaPeriodBadge').textContent =
+                    `${data.uploadCount} file(s) \u2022 ${data.periodMonths.join(', ')}`;
+
+                renderPharmaKPIs(data.kpis);
+                renderPharmaMonthlyTrend(data.monthlyTrend);
+                renderPharmaDrugRevenue(data.topDrugsByRevenue);
+                renderPharmaDrugProfit(data.topDrugsByProfit);
+                renderPharmaDoctorRevenue(data.doctorRevenue);
+            } catch (e) {
+                console.error('Pharma analytics error:', e);
+                pharmaDiv.classList.add('hidden');
+            }
+        }
+
+        function renderPharmaKPIs(k) {
+            const cards = [
+                { label: 'Total Sales', value: fmt(k.totalSalesAmount), accent: '#14b8a6' },
+                { label: 'Gross Profit', value: fmt(k.computedGrossProfit), accent: '#10b981' },
+                { label: 'Profit Margin', value: k.profitMarginPct.toFixed(1) + '%', accent: '#3b82f6' },
+                { label: 'Total Qty Sold', value: k.totalQtySold.toLocaleString('en-IN'), accent: '#8b5cf6' },
+                { label: 'Avg Bill Value', value: fmt(k.avgBillValue), accent: '#f59e0b' },
+                { label: 'Unique Bills', value: k.uniqueBills.toLocaleString('en-IN'), accent: '#6366f1' },
+            ];
+            document.getElementById('pharmaKpiGrid').innerHTML = cards.map(c => `
+                <div class="bg-white rounded-lg border border-slate-200 p-3 border-l-4" style="border-left-color: ${c.accent}">
+                    <p class="text-[10px] font-medium text-slate-500 uppercase tracking-wide">${c.label}</p>
+                    <p class="text-lg font-bold text-slate-800 mt-0.5">${c.value}</p>
+                </div>
+            `).join('');
+        }
+
+        function renderPharmaMonthlyTrend(trend) {
+            destroyChart('pharmaMonthly');
+            const canvas = document.getElementById('chartPharmaMonthly');
+            if (!trend?.length) {
+                canvas.parentElement.innerHTML = '<p class="text-slate-400 text-center py-12 text-sm">No monthly data</p>';
+                return;
+            }
+            const labels = trend.map(t => {
+                const [y, m] = t.month.split('-');
+                return new Date(y, m - 1).toLocaleString('en-IN', { month: 'short', year: '2-digit' });
+            });
+            const ctx = canvas.getContext('2d');
+            const salesGrad = ctx.createLinearGradient(0, 0, 0, 250);
+            salesGrad.addColorStop(0, 'rgba(20, 184, 166, 0.7)');
+            salesGrad.addColorStop(1, 'rgba(20, 184, 166, 0.3)');
+
+            charts['pharmaMonthly'] = new Chart(canvas, {
+                type: 'bar',
+                data: {
+                    labels,
+                    datasets: [
+                        {
+                            label: 'Sales Amount',
+                            data: trend.map(t => t.sales),
+                            backgroundColor: salesGrad,
+                            borderRadius: 4,
+                            order: 2
+                        },
+                        {
+                            label: 'Gross Profit',
+                            data: trend.map(t => t.profit),
+                            type: 'line',
+                            borderColor: '#10b981',
+                            backgroundColor: 'rgba(16, 185, 129, 0.1)',
+                            borderWidth: 2,
+                            pointRadius: 4,
+                            pointBackgroundColor: '#10b981',
+                            fill: true,
+                            tension: 0.3,
+                            order: 1
+                        }
+                    ]
+                },
+                options: {
+                    ...defaultChartOpts,
+                    plugins: {
+                        legend: { labels: { color: '#475569', font: { size: 11, family: 'Inter' }, usePointStyle: true, pointStyle: 'circle' } },
+                        datalabels: { display: false }
+                    }
+                }
+            });
+        }
+
+        function renderPharmaDrugRevenue(drugs) {
+            destroyChart('pharmaDrugRevenue');
+            const canvas = document.getElementById('chartPharmaDrugRevenue');
+            if (!drugs?.length) {
+                canvas.parentElement.innerHTML = '<p class="text-slate-400 text-center py-12 text-sm">No drug data</p>';
+                return;
+            }
+            const ctx = canvas.getContext('2d');
+            const grad = ctx.createLinearGradient(0, 0, ctx.canvas.width, 0);
+            grad.addColorStop(0, 'rgba(20, 184, 166, 0.5)');
+            grad.addColorStop(1, 'rgba(20, 184, 166, 0.85)');
+
+            charts['pharmaDrugRevenue'] = new Chart(canvas, {
+                type: 'bar',
+                data: {
+                    labels: drugs.map(d => d.name.length > 28 ? d.name.slice(0, 25) + '...' : d.name),
+                    datasets: [{ label: 'Revenue', data: drugs.map(d => d.total), backgroundColor: grad, borderRadius: 4, barThickness: 14 }]
+                },
+                options: horizBarOpts
+            });
+        }
+
+        function renderPharmaDrugProfit(drugs) {
+            destroyChart('pharmaDrugProfit');
+            const canvas = document.getElementById('chartPharmaDrugProfit');
+            if (!drugs?.length) {
+                canvas.parentElement.innerHTML = '<p class="text-slate-400 text-center py-12 text-sm">No drug data</p>';
+                return;
+            }
+            const ctx = canvas.getContext('2d');
+            const grad = ctx.createLinearGradient(0, 0, ctx.canvas.width, 0);
+            grad.addColorStop(0, 'rgba(16, 185, 129, 0.5)');
+            grad.addColorStop(1, 'rgba(16, 185, 129, 0.85)');
+
+            charts['pharmaDrugProfit'] = new Chart(canvas, {
+                type: 'bar',
+                data: {
+                    labels: drugs.map(d => d.name.length > 28 ? d.name.slice(0, 25) + '...' : d.name),
+                    datasets: [{ label: 'Gross Profit', data: drugs.map(d => d.profit), backgroundColor: grad, borderRadius: 4, barThickness: 14 }]
+                },
+                options: horizBarOpts
+            });
+        }
+
+        function renderPharmaDoctorRevenue(doctors) {
+            destroyChart('pharmaDoctorRev');
+            const card = document.getElementById('pharmaDoctorCard');
+            if (!doctors?.length) {
+                card.classList.add('hidden');
+                return;
+            }
+            card.classList.remove('hidden');
+            const canvas = document.getElementById('chartPharmaDoctorRev');
+            const ctx = canvas.getContext('2d');
+            const grad = ctx.createLinearGradient(0, 0, ctx.canvas.width, 0);
+            grad.addColorStop(0, 'rgba(59, 130, 246, 0.5)');
+            grad.addColorStop(1, 'rgba(59, 130, 246, 0.85)');
+
+            charts['pharmaDoctorRev'] = new Chart(canvas, {
+                type: 'bar',
+                data: {
+                    labels: doctors.map(d => d.name.length > 28 ? d.name.slice(0, 25) + '...' : d.name),
+                    datasets: [{ label: 'Revenue', data: doctors.map(d => d.total), backgroundColor: grad, borderRadius: 4, barThickness: 14 }]
+                },
+                options: horizBarOpts
+            });
+        }
+
+        // ===== CLOSING STOCK ANALYTICS =====
+        async function loadClosingStockSupplementary() {
+            const from = document.getElementById('fromDate').value;
+            const to = document.getElementById('toDate').value;
+            const cstkDiv = document.getElementById('closingStockSupplementary');
+            try {
+                const data = await api(`/upload/closing-stock-analytics?${getGeoFilterParams()}&fromDate=${from}&toDate=${to}`);
+                if (!data || !data.hasData) {
+                    cstkDiv.classList.add('hidden');
+                    // Show a no-data message in the chart area
+                    const chartGrid = document.getElementById('analysisChartWrap').closest('.grid');
+                    chartGrid.classList.remove('hidden');
+                    document.getElementById('analysisChartWrap').innerHTML = `
+                        <div class="flex flex-col items-center justify-center h-full py-12">
+                            <p class="text-4xl mb-3">&#128230;</p>
+                            <p class="text-slate-500 text-sm">No closing stock data uploaded for this period.</p>
+                            <p class="text-slate-400 text-xs mt-1">Use the File Manager to upload stock reports.</p>
+                        </div>`;
+                    document.getElementById('analysisTableWrap').innerHTML = '';
+                    return;
+                }
+                cstkDiv.classList.remove('hidden');
+
+                // Show which snapshot month is being displayed
+                const snapshotLabel = data.latestMonth
+                    ? new Date(data.latestMonth + '-01').toLocaleString('en-IN', { month: 'long', year: 'numeric' })
+                    : data.periodMonths[data.periodMonths.length - 1];
+                document.getElementById('cstkPeriodBadge').textContent =
+                    `As at ${snapshotLabel}` + (data.periodMonths.length > 1 ? ` \u2022 ${data.periodMonths.length} months uploaded` : '');
+
+                renderCstkKPIs(data.kpis);
+                renderCstkExpiryChart(data.kpis);
+                renderCstkExpiryTable(data.expiredItems, data.nearExpiryItems);
+                renderCstkStockistChart(data.topStockists);
+                renderCstkManufacturerChart(data.topManufacturers);
+                renderCstkCategoryChart(data.categoryBreakdown);
+                renderCstkSlowMovingTable(data.slowMovingItems);
+                renderCstkMonthlyChart(data.monthlyComparison);
+            } catch (e) {
+                console.error('Closing stock analytics error:', e);
+                cstkDiv.classList.add('hidden');
+            }
+        }
+
+        function renderCstkKPIs(k) {
+            const cards = [
+                { label: 'Total Stock Value', value: fmt(k.totalStockValue), accent: '#6366f1' },
+                { label: 'Purchase Value', value: fmt(k.totalPurchaseValue), accent: '#3b82f6' },
+                { label: 'Margin %', value: k.marginPct.toFixed(1) + '%', accent: '#10b981' },
+                { label: 'Active SKUs', value: k.activeSKUs.toLocaleString('en-IN'), accent: '#8b5cf6' },
+                { label: 'Expired Stock', value: fmt(k.expiredStockValue), accent: '#ef4444', sub: k.expiredBatchCount + ' batches' },
+                { label: 'Near-Expiry', value: fmt(k.nearExpiryStockValue), accent: '#f59e0b', sub: k.nearExpiryBatchCount + ' batches' },
+            ];
+            document.getElementById('cstkKpiGrid').innerHTML = cards.map(c => `
+                <div class="bg-white rounded-lg border border-slate-200 p-3 border-l-4" style="border-left-color: ${c.accent}">
+                    <p class="text-[10px] font-medium text-slate-500 uppercase tracking-wide">${c.label}</p>
+                    <p class="text-lg font-bold text-slate-800 mt-0.5">${c.value}</p>
+                    ${c.sub ? `<p class="text-[10px] text-slate-400 mt-0.5">${c.sub}</p>` : ''}
+                </div>
+            `).join('');
+        }
+
+        function renderCstkExpiryChart(kpis) {
+            destroyChart('cstkExpiry');
+            const canvas = document.getElementById('chartCstkExpiry');
+            if (!canvas) return;
+            const safe = kpis.safeStockValue || 0;
+            const nearExp = kpis.nearExpiryStockValue || 0;
+            const expired = kpis.expiredStockValue || 0;
+
+            charts['cstkExpiry'] = new Chart(canvas, {
+                type: 'doughnut',
+                data: {
+                    labels: ['Safe Stock', 'Near-Expiry (3m)', 'Expired'],
+                    datasets: [{
+                        data: [safe, nearExp, expired],
+                        backgroundColor: ['#22c55e', '#f59e0b', '#ef4444'],
+                        borderWidth: 2,
+                        borderColor: '#fff'
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    cutout: '55%',
+                    plugins: {
+                        legend: {
+                            position: 'bottom',
+                            labels: { color: '#475569', font: { size: 11, family: 'Inter' }, usePointStyle: true, pointStyle: 'circle', padding: 12 }
+                        },
+                        datalabels: {
+                            color: '#fff',
+                            font: { size: 11, weight: 'bold', family: 'Inter' },
+                            formatter: (val, ctx) => {
+                                const total = ctx.dataset.data.reduce((a, b) => a + b, 0);
+                                const pct = total ? ((val / total) * 100).toFixed(1) : 0;
+                                return pct > 3 ? pct + '%' : '';
+                            }
+                        },
+                        tooltip: {
+                            callbacks: {
+                                label: (ctx) => {
+                                    const val = ctx.parsed;
+                                    const total = ctx.dataset.data.reduce((a, b) => a + b, 0);
+                                    const pct = total ? ((val / total) * 100).toFixed(1) : 0;
+                                    return `${ctx.label}: ${fmt(val)} (${pct}%)`;
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        }
+
+        function renderCstkExpiryTable(expired, nearExpiry) {
+            const container = document.getElementById('cstkExpiryTable');
+            if ((!expired || !expired.length) && (!nearExpiry || !nearExpiry.length)) {
+                container.innerHTML = '<p class="text-slate-400 text-center py-8 text-sm">No expired or near-expiry batches</p>';
+                return;
+            }
+            const allItems = [
+                ...(expired || []).slice(0, 15).map(i => ({ ...i, status: 'expired' })),
+                ...(nearExpiry || []).slice(0, 15).map(i => ({ ...i, status: 'near-expiry' }))
+            ];
+            container.innerHTML = `
+                <table class="w-full text-xs">
+                    <thead><tr class="border-b border-slate-200 text-slate-500">
+                        <th class="text-left py-1.5 px-1 font-semibold">Product</th>
+                        <th class="text-left py-1.5 px-1 font-semibold">Batch</th>
+                        <th class="text-right py-1.5 px-1 font-semibold">Expiry</th>
+                        <th class="text-right py-1.5 px-1 font-semibold">Qty</th>
+                        <th class="text-right py-1.5 px-1 font-semibold">Value</th>
+                        <th class="text-center py-1.5 px-1 font-semibold">Status</th>
+                    </tr></thead>
+                    <tbody>
+                        ${allItems.map(i => {
+                            const badge = i.status === 'expired'
+                                ? '<span class="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-red-100 text-red-600">EXPIRED</span>'
+                                : '<span class="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-600">EXPIRING</span>';
+                            const prodName = i.product.length > 22 ? i.product.slice(0, 20) + '...' : i.product;
+                            return `<tr class="border-b border-slate-50 hover:bg-slate-50">
+                                <td class="py-1.5 px-1 text-slate-700" title="${i.product}">${prodName}</td>
+                                <td class="py-1.5 px-1 text-slate-500">${i.batchNo}</td>
+                                <td class="py-1.5 px-1 text-right text-slate-500">${i.expiryDate}</td>
+                                <td class="py-1.5 px-1 text-right text-slate-700 font-medium">${i.avlQty}</td>
+                                <td class="py-1.5 px-1 text-right text-slate-700 font-medium">${fmt(i.stockValue)}</td>
+                                <td class="py-1.5 px-1 text-center">${badge}</td>
+                            </tr>`;
+                        }).join('')}
+                    </tbody>
+                </table>`;
+        }
+
+        function renderCstkStockistChart(stockists) {
+            destroyChart('cstkStockist');
+            const canvas = document.getElementById('chartCstkStockist');
+            if (!stockists?.length) {
+                canvas.parentElement.innerHTML = '<p class="text-slate-400 text-center py-12 text-sm">No stockist data</p>';
+                return;
+            }
+            const ctx = canvas.getContext('2d');
+            const grad = ctx.createLinearGradient(0, 0, ctx.canvas.width, 0);
+            grad.addColorStop(0, 'rgba(99, 102, 241, 0.5)');
+            grad.addColorStop(1, 'rgba(99, 102, 241, 0.85)');
+
+            charts['cstkStockist'] = new Chart(canvas, {
+                type: 'bar',
+                data: {
+                    labels: stockists.map(s => s.name.length > 28 ? s.name.slice(0, 25) + '...' : s.name),
+                    datasets: [{ label: 'Stock Value', data: stockists.map(s => s.stockValue), backgroundColor: grad, borderRadius: 4, barThickness: 14 }]
+                },
+                options: horizBarOpts
+            });
+        }
+
+        function renderCstkManufacturerChart(mfg) {
+            destroyChart('cstkManufacturer');
+            const canvas = document.getElementById('chartCstkManufacturer');
+            if (!mfg?.length) {
+                canvas.parentElement.innerHTML = '<p class="text-slate-400 text-center py-12 text-sm">No manufacturer data</p>';
+                return;
+            }
+            const ctx = canvas.getContext('2d');
+            const grad = ctx.createLinearGradient(0, 0, ctx.canvas.width, 0);
+            grad.addColorStop(0, 'rgba(20, 184, 166, 0.5)');
+            grad.addColorStop(1, 'rgba(20, 184, 166, 0.85)');
+
+            charts['cstkManufacturer'] = new Chart(canvas, {
+                type: 'bar',
+                data: {
+                    labels: mfg.map(m => m.name.length > 28 ? m.name.slice(0, 25) + '...' : m.name),
+                    datasets: [{ label: 'Stock Value', data: mfg.map(m => m.stockValue), backgroundColor: grad, borderRadius: 4, barThickness: 14 }]
+                },
+                options: horizBarOpts
+            });
+        }
+
+        function renderCstkCategoryChart(categories) {
+            destroyChart('cstkCategory');
+            const canvas = document.getElementById('chartCstkCategory');
+            if (!categories?.length) {
+                canvas.parentElement.innerHTML = '<p class="text-slate-400 text-center py-12 text-sm">No category data</p>';
+                return;
+            }
+
+            const catColors = [
+                '#6366f1', '#3b82f6', '#14b8a6', '#10b981', '#f59e0b',
+                '#ef4444', '#8b5cf6', '#ec4899', '#0ea5e9', '#84cc16',
+                '#f97316', '#06b6d4', '#a855f7', '#d946ef', '#64748b'
+            ];
+
+            charts['cstkCategory'] = new Chart(canvas, {
+                type: 'doughnut',
+                data: {
+                    labels: categories.map(c => c.name),
+                    datasets: [{
+                        data: categories.map(c => c.stockValue),
+                        backgroundColor: catColors.slice(0, categories.length),
+                        borderWidth: 2,
+                        borderColor: '#fff'
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    cutout: '50%',
+                    plugins: {
+                        legend: {
+                            position: 'right',
+                            labels: { color: '#475569', font: { size: 10, family: 'Inter' }, usePointStyle: true, pointStyle: 'circle', padding: 8 }
+                        },
+                        datalabels: {
+                            color: '#fff',
+                            font: { size: 10, weight: 'bold', family: 'Inter' },
+                            formatter: (val, ctx) => {
+                                const total = ctx.dataset.data.reduce((a, b) => a + b, 0);
+                                const pct = total ? ((val / total) * 100).toFixed(1) : 0;
+                                return pct > 4 ? ctx.chart.data.labels[ctx.dataIndex] : '';
+                            }
+                        },
+                        tooltip: {
+                            callbacks: {
+                                label: (ctx) => {
+                                    const val = ctx.parsed;
+                                    const total = ctx.dataset.data.reduce((a, b) => a + b, 0);
+                                    const pct = total ? ((val / total) * 100).toFixed(1) : 0;
+                                    return `${ctx.label}: ${fmt(val)} (${pct}%) - ${categories[ctx.dataIndex]?.count || 0} items`;
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        }
+
+        function renderCstkSlowMovingTable(items) {
+            const container = document.getElementById('cstkSlowMovingTable');
+            if (!items?.length) {
+                container.innerHTML = '<p class="text-slate-400 text-center py-8 text-sm">No slow-moving stock detected</p>';
+                return;
+            }
+            container.innerHTML = `
+                <table class="w-full text-xs">
+                    <thead><tr class="border-b border-slate-200 text-slate-500">
+                        <th class="text-left py-1.5 px-1 font-semibold">Product</th>
+                        <th class="text-left py-1.5 px-1 font-semibold">Manufacturer</th>
+                        <th class="text-right py-1.5 px-1 font-semibold">Received</th>
+                        <th class="text-right py-1.5 px-1 font-semibold">Qty</th>
+                        <th class="text-right py-1.5 px-1 font-semibold">Value</th>
+                    </tr></thead>
+                    <tbody>
+                        ${items.slice(0, 20).map(i => {
+                            const prodName = i.product.length > 22 ? i.product.slice(0, 20) + '...' : i.product;
+                            const mfgName = i.manufacturer.length > 18 ? i.manufacturer.slice(0, 16) + '...' : i.manufacturer;
+                            return `<tr class="border-b border-slate-50 hover:bg-slate-50">
+                                <td class="py-1.5 px-1 text-slate-700" title="${i.product}">${prodName}</td>
+                                <td class="py-1.5 px-1 text-slate-500" title="${i.manufacturer}">${mfgName}</td>
+                                <td class="py-1.5 px-1 text-right text-slate-500">${i.receivedDate}</td>
+                                <td class="py-1.5 px-1 text-right text-slate-700 font-medium">${i.avlQty}</td>
+                                <td class="py-1.5 px-1 text-right text-slate-700 font-medium">${fmt(i.stockValue)}</td>
+                            </tr>`;
+                        }).join('')}
+                    </tbody>
+                </table>`;
+        }
+
+        function renderCstkMonthlyChart(monthly) {
+            destroyChart('cstkMonthly');
+            const card = document.getElementById('cstkMonthlyCard');
+            if (!monthly || monthly.length < 2) {
+                card.classList.add('hidden');
+                return;
+            }
+            card.classList.remove('hidden');
+            const canvas = document.getElementById('chartCstkMonthly');
+            const labels = monthly.map(m => {
+                const [y, mo] = m.month.split('-');
+                return new Date(y, mo - 1).toLocaleString('en-IN', { month: 'short', year: '2-digit' });
+            });
+            const ctx = canvas.getContext('2d');
+            const stockGrad = ctx.createLinearGradient(0, 0, 0, 250);
+            stockGrad.addColorStop(0, 'rgba(99, 102, 241, 0.7)');
+            stockGrad.addColorStop(1, 'rgba(99, 102, 241, 0.3)');
+            const purchGrad = ctx.createLinearGradient(0, 0, 0, 250);
+            purchGrad.addColorStop(0, 'rgba(59, 130, 246, 0.7)');
+            purchGrad.addColorStop(1, 'rgba(59, 130, 246, 0.3)');
+
+            charts['cstkMonthly'] = new Chart(canvas, {
+                type: 'bar',
+                data: {
+                    labels,
+                    datasets: [
+                        {
+                            label: 'Stock Value (MRP)',
+                            data: monthly.map(m => m.totalStockValue),
+                            backgroundColor: stockGrad,
+                            borderRadius: 4,
+                            barPercentage: 0.6,
+                            categoryPercentage: 0.7
+                        },
+                        {
+                            label: 'Purchase Value',
+                            data: monthly.map(m => m.totalPurchaseValue),
+                            backgroundColor: purchGrad,
+                            borderRadius: 4,
+                            barPercentage: 0.6,
+                            categoryPercentage: 0.7
+                        },
+                        {
+                            label: 'Active Batches',
+                            data: monthly.map(m => m.activeBatches),
+                            type: 'line',
+                            borderColor: '#10b981',
+                            backgroundColor: 'rgba(16, 185, 129, 0.1)',
+                            borderWidth: 2,
+                            pointRadius: 4,
+                            pointBackgroundColor: '#10b981',
+                            fill: false,
+                            tension: 0.3,
+                            yAxisID: 'y1'
+                        }
+                    ]
+                },
+                options: {
+                    ...defaultChartOpts,
+                    scales: {
+                        x: { grid: { display: false }, ticks: { color: '#64748b', font: { size: 11, family: 'Inter' } } },
+                        y: {
+                            position: 'left',
+                            grid: { color: '#f1f5f9' },
+                            ticks: { color: '#64748b', font: { size: 10, family: 'Inter' }, callback: v => fmt(v) }
+                        },
+                        y1: {
+                            position: 'right',
+                            grid: { display: false },
+                            ticks: { color: '#10b981', font: { size: 10, family: 'Inter' } }
+                        }
+                    },
+                    plugins: {
+                        legend: { labels: { color: '#475569', font: { size: 11, family: 'Inter' }, usePointStyle: true, pointStyle: 'circle' } },
+                        datalabels: { display: false }
+                    }
+                }
+            });
+        }
+
+        // ===== FILE MANAGER =====
+        let fmGrid = {};
+        let fmSelectedMonth = null;
+        let fmFYStartYear = null;
+        let fmCompaniesLoaded = false;
+        let fmCategoriesLoaded = false;
+        let fmPendingFile = null;
+
+        const FM_MONTH_ORDER = [4, 5, 6, 7, 8, 9, 10, 11, 12, 1, 2, 3];
+        const FM_MONTH_NAMES = ['','Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+        const FM_MONTH_FULL = ['','January','February','March','April','May','June',
+                               'July','August','September','October','November','December'];
+
+        function openFileManager() {
+            document.getElementById('fileManagerModal').classList.remove('hidden');
+            if (!fmFYStartYear) {
+                const to = document.getElementById('toDate').value;
+                if (to) {
+                    const d = new Date(to + 'T00:00:00');
+                    fmFYStartYear = d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1;
+                } else {
+                    const now = new Date();
+                    fmFYStartYear = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+                }
+            }
+            if (!fmCompaniesLoaded) loadFmCompanies();
+            if (!fmCategoriesLoaded) loadFmCategories();
+            else loadFileManagerGrid();
+        }
+
+        function closeFileManager() {
+            document.getElementById('fileManagerModal').classList.add('hidden');
+            fmSelectedMonth = null;
+        }
+
+        async function loadFmCompanies() {
+            const companies = await api('/companies');
+            const sel = document.getElementById('fmCompany');
+            sel.innerHTML = '<option value="">All Companies</option>';
+            if (companies?.length) {
+                companies.forEach(c => {
+                    const opt = document.createElement('option');
+                    opt.value = c.id;
+                    opt.textContent = c.name;
+                    sel.appendChild(opt);
+                });
+            }
+            fmCompaniesLoaded = true;
+        }
+
+        async function loadFmCategories() {
+            const cats = await api('/upload/categories');
+            const sel = document.getElementById('fmCategory');
+            sel.innerHTML = '';
+            if (cats?.length) {
+                cats.forEach(c => {
+                    const opt = document.createElement('option');
+                    opt.value = c.slug;
+                    opt.textContent = c.display_name;
+                    sel.appendChild(opt);
+                });
+            }
+            fmCategoriesLoaded = true;
+            loadFileManagerGrid();
+        }
+
+        function fmShiftFY(delta) {
+            fmFYStartYear += delta;
+            fmSelectedMonth = null;
+            loadFileManagerGrid();
+        }
+
+        async function loadFileManagerGrid() {
+            const category = document.getElementById('fmCategory').value;
+            const companyId = document.getElementById('fmCompany').value;
+            if (!category) return;
+
+            // Update FY label
+            const fyEnd = fmFYStartYear + 1;
+            document.getElementById('fmFYLabel').textContent =
+                `FY ${fmFYStartYear}-${String(fyEnd).slice(2)}`;
+
+            // Fetch grid data
+            let url = `/upload/grid?category=${category}`;
+            if (companyId) url += `&companyId=${companyId}`;
+            fmGrid = await api(url) || {};
+
+            // Build 12 month cells
+            const gridEl = document.getElementById('fmMonthGrid');
+            gridEl.innerHTML = FM_MONTH_ORDER.map(m => {
+                const year = m >= 4 ? fmFYStartYear : fmFYStartYear + 1;
+                const key = `${year}-${String(m).padStart(2, '0')}`;
+                const hasFile = !!fmGrid[key];
+                const isSelected = fmSelectedMonth === key;
+
+                return `<div class="fm-month-cell${hasFile ? ' has-file' : ''}${isSelected ? ' selected' : ''}"
+                             onclick="fmSelectMonth('${key}')"
+                             title="${FM_MONTH_NAMES[m]} ${year}${hasFile ? ' ✓ Uploaded' : ''}">
+                            <div class="fm-month-name">${FM_MONTH_NAMES[m]}</div>
+                            <div class="fm-month-status">${hasFile ? '&#9679; uploaded' : '&#9675; empty'}</div>
+                        </div>`;
+            }).join('');
+
+            // Update detail panel if a month is selected
+            if (fmSelectedMonth) {
+                renderFmDetail();
+            } else {
+                document.getElementById('fmDetailPanel').classList.add('hidden');
+            }
+        }
+
+        function fmSelectMonth(monthKey) {
+            fmSelectedMonth = monthKey;
+            fmPendingFile = null;
+
+            // Update selection highlight
+            const cells = document.querySelectorAll('#fmMonthGrid .fm-month-cell');
+            cells.forEach((cell, idx) => {
+                const m = FM_MONTH_ORDER[idx];
+                const year = m >= 4 ? fmFYStartYear : fmFYStartYear + 1;
+                const key = `${year}-${String(m).padStart(2, '0')}`;
+                cell.classList.toggle('selected', key === fmSelectedMonth);
+            });
+
+            renderFmDetail();
+        }
+
+        function renderFmDetail() {
+            const panel = document.getElementById('fmDetailPanel');
+            panel.classList.remove('hidden');
+
+            const [y, m] = fmSelectedMonth.split('-');
+            document.getElementById('fmDetailTitle').textContent = `${FM_MONTH_FULL[parseInt(m)]} ${y}`;
+
+            const fileData = fmGrid[fmSelectedMonth];
+            const uploadZone = document.getElementById('fmUploadZone');
+            const fileInfo = document.getElementById('fmFileInfo');
+            const resultDiv = document.getElementById('fmUploadResult');
+            resultDiv.classList.add('hidden');
+
+            if (fileData) {
+                uploadZone.classList.add('hidden');
+                fileInfo.classList.remove('hidden');
+                document.getElementById('fmFileName').textContent = fileData.filename;
+                const sizeKB = (fileData.size / 1024).toFixed(1);
+                const dateStr = fileData.uploadedAt ? new Date(fileData.uploadedAt).toLocaleDateString('en-IN', {
+                    day: '2-digit', month: 'short', year: 'numeric'
+                }) : '';
+                document.getElementById('fmFileMeta').textContent =
+                    `${sizeKB} KB  ·  ${fileData.rowCount} rows  ·  ${dateStr}`;
+            } else {
+                fileInfo.classList.add('hidden');
+                uploadZone.classList.remove('hidden');
+                resetFmUploadZone();
+            }
+        }
+
+        function resetFmUploadZone() {
+            document.getElementById('fmFileInput').value = '';
+            document.getElementById('fmDropFileName').textContent = '';
+            document.getElementById('fmUploadBtn').disabled = true;
+            fmPendingFile = null;
+        }
+
+        function onFmFileSelected(input) {
+            const file = input.files[0];
+            if (file) {
+                fmPendingFile = file;
+                const sizeKB = (file.size / 1024).toFixed(1);
+                document.getElementById('fmDropFileName').textContent = `${file.name} (${sizeKB} KB)`;
+                document.getElementById('fmUploadBtn').disabled = false;
+            }
+        }
+
+        async function submitFmUpload() {
+            if (!fmPendingFile || !fmSelectedMonth) return;
+
+            const category = document.getElementById('fmCategory').value;
+            const companyId = document.getElementById('fmCompany').value;
+            const btn = document.getElementById('fmUploadBtn');
+            const resultDiv = document.getElementById('fmUploadResult');
+
+            btn.disabled = true;
+            btn.textContent = 'Uploading...';
+
+            const formData = new FormData();
+            formData.append('file', fmPendingFile);
+            formData.append('companyId', companyId);
+            formData.append('category', category);
+            formData.append('periodMonth', fmSelectedMonth);
+
+            try {
+                const response = await fetch(API + '/upload/excel', { method: 'POST', body: formData });
+                const result = await response.json();
+                resultDiv.classList.remove('hidden');
+
+                if (response.ok && result.success) {
+                    resultDiv.innerHTML = `
+                        <div class="bg-emerald-50 border border-emerald-200 rounded-lg p-2">
+                            <p class="text-xs text-emerald-700 font-medium">
+                                &#9989; ${result.rowCount} rows uploaded${result.replaced ? ' (replaced)' : ''}
+                            </p>
+                        </div>`;
+                    await loadFileManagerGrid();
+                    fmSelectMonth(fmSelectedMonth);
+                } else {
+                    resultDiv.innerHTML = `
+                        <div class="bg-red-50 border border-red-200 rounded-lg p-2">
+                            <p class="text-xs text-red-700">${result.error || 'Upload failed'}</p>
+                        </div>`;
+                }
+            } catch (err) {
+                resultDiv.classList.remove('hidden');
+                resultDiv.innerHTML = `<div class="bg-red-50 border border-red-200 rounded-lg p-2">
+                    <p class="text-xs text-red-700">${err.message}</p></div>`;
+            } finally {
+                btn.textContent = 'Upload & Process';
+                btn.disabled = !fmPendingFile;
+            }
+        }
+
+        function fmReplaceFile() {
+            document.getElementById('fmFileInfo').classList.add('hidden');
+            document.getElementById('fmUploadZone').classList.remove('hidden');
+            document.getElementById('fmUploadResult').classList.add('hidden');
+            resetFmUploadZone();
+        }
+
+        async function fmDeleteFile() {
+            const fileData = fmGrid[fmSelectedMonth];
+            if (!fileData) return;
+            if (!confirm('Delete this uploaded file?')) return;
+
+            try {
+                await fetch(API + '/upload/' + fileData.id, { method: 'DELETE' });
+                await loadFileManagerGrid();
+                fmSelectMonth(fmSelectedMonth);
+            } catch (err) {
+                alert('Delete failed: ' + err.message);
+            }
+        }
+
+        // Drag-and-drop support for file manager
+        document.addEventListener('DOMContentLoaded', () => {
+            const dropZone = document.getElementById('fmDropZone');
+            if (!dropZone) return;
+            ['dragenter', 'dragover'].forEach(evt => {
+                dropZone.addEventListener(evt, e => { e.preventDefault(); dropZone.classList.add('fm-drop-active'); });
+            });
+            ['dragleave', 'drop'].forEach(evt => {
+                dropZone.addEventListener(evt, e => { e.preventDefault(); dropZone.classList.remove('fm-drop-active'); });
+            });
+            dropZone.addEventListener('drop', e => {
+                const file = e.dataTransfer.files[0];
+                if (file && /\.xlsx?$/i.test(file.name)) {
+                    const dt = new DataTransfer();
+                    dt.items.add(file);
+                    document.getElementById('fmFileInput').files = dt.files;
+                    onFmFileSelected(document.getElementById('fmFileInput'));
+                }
+            });
+        });
+
+        // ===== DATE RANGE PICKER =====
+        var dateRangePicker = null;
+        var _quarterSyncing = false;   // flag to prevent selected→clearQuarters loop
+        var _pendingFrom = null;       // dates being previewed inside calendar (not yet applied)
+        var _pendingTo = null;
+        var _applyClicked = false;     // distinguishes Apply-close from click-outside-close
+        var _savedSelectedQs = [];     // snapshot of selectedQs when calendar opens (for cancel/revert)
+        var _savedSelectedMs = [];     // snapshot of selectedMs when calendar opens (for cancel/revert)
+
+        function formatDateRangeLabel(fromStr, toStr) {
+            if (!fromStr || !toStr) return 'Select dates';
+            const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+            const fd = new Date(fromStr + 'T00:00:00');
+            const td = new Date(toStr + 'T00:00:00');
+            const f = `${String(fd.getDate()).padStart(2,'0')} ${months[fd.getMonth()]} ${fd.getFullYear()}`;
+            const t = `${String(td.getDate()).padStart(2,'0')} ${months[td.getMonth()]} ${td.getFullYear()}`;
+            return `${f}  \u2013  ${t}`;
+        }
+
+        function updateDateRangeLabel() {
+            const from = document.getElementById('fromDate').value;
+            const to = document.getElementById('toDate').value;
+            document.getElementById('dateRangeTrigger').value = formatDateRangeLabel(from, to);
+        }
+
+        // --- Reposition calendar to fit within viewport ---
+        function repositionCalendar() {
+            const lp = document.querySelector('.litepicker');
+            if (!lp) return;
+            const r = lp.getBoundingClientRect();
+            if (r.right > window.innerWidth - 8) {
+                lp.style.left = Math.max(8, window.innerWidth - r.width - 8) + 'px';
+            }
+        }
+
+        // --- Sidebar injection (called on every Litepicker render/show) ---
+        function injectCalendarSidebar() {
+            const cm = document.querySelector('.litepicker .container__months');
+            if (!cm) return;
+
+            // Idempotency: if sidebar already exists, just sync states
+            if (cm.querySelector('.lp-sidebar')) {
+                syncSidebarStates();
+                return;
+            }
+
+            // 1) Create horizontal controls panel (below calendars)
+            const sidebar = document.createElement('div');
+            sidebar.className = 'lp-sidebar';
+            sidebar.innerHTML = `
+                <div class="lp-section">
+                    <div class="sidebar-label">Quick Select</div>
+                    <div class="preset-row">
+                        <button class="lp-sidebar-btn" data-preset="ytd">YTD</button>
+                        <button class="lp-sidebar-btn" data-preset="last30">30 Days</button>
+                        <button class="lp-sidebar-btn" data-preset="last90">90 Days</button>
+                        <button class="lp-sidebar-btn" data-preset="last6m">6 Months</button>
+                    </div>
+                </div>
+                <div class="lp-section">
+                    <div class="sidebar-label">Quarters (FY)</div>
+                    <div class="quarter-grid">
+                        <button class="q-btn" data-q="1">Q1</button>
+                        <button class="q-btn" data-q="2">Q2</button>
+                        <button class="q-btn" data-q="3">Q3</button>
+                        <button class="q-btn" data-q="4">Q4</button>
+                    </div>
+                </div>
+                <div class="lp-section">
+                    <div class="sidebar-label">Months (FY)</div>
+                    <div class="month-grid">
+                        <button class="m-btn" data-m="4">Apr</button>
+                        <button class="m-btn" data-m="5">May</button>
+                        <button class="m-btn" data-m="6">Jun</button>
+                        <button class="m-btn" data-m="7">Jul</button>
+                        <button class="m-btn" data-m="8">Aug</button>
+                        <button class="m-btn" data-m="9">Sep</button>
+                        <button class="m-btn" data-m="10">Oct</button>
+                        <button class="m-btn" data-m="11">Nov</button>
+                        <button class="m-btn" data-m="12">Dec</button>
+                        <button class="m-btn" data-m="1">Jan</button>
+                        <button class="m-btn" data-m="2">Feb</button>
+                        <button class="m-btn" data-m="3">Mar</button>
+                    </div>
+                </div>
+            `;
+
+            // 2) Create custom footer
+            const footer = document.createElement('div');
+            footer.className = 'lp-custom-footer';
+            footer.innerHTML = `
+                <span class="lp-footer-preview"></span>
+                <button class="lp-btn-cancel" type="button">Cancel</button>
+                <button class="lp-btn-apply" type="button">Apply</button>
+            `;
+
+            // 3) Assemble into container__months (sidebar + footer below calendar months)
+            cm.appendChild(sidebar);
+            cm.appendChild(footer);
+
+            // 5) Attach event listeners
+            sidebar.querySelectorAll('.lp-sidebar-btn').forEach(btn => {
+                btn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    handlePresetClick(btn.dataset.preset);
+                });
+            });
+            sidebar.querySelectorAll('.q-btn').forEach(btn => {
+                btn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    toggleQuarterInSidebar(parseInt(btn.dataset.q));
+                });
+            });
+            sidebar.querySelectorAll('.m-btn').forEach(btn => {
+                btn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    handleMonthClick(parseInt(btn.dataset.m));
+                });
+            });
+            footer.querySelector('.lp-btn-apply').addEventListener('click', (e) => {
+                e.stopPropagation();
+                applyCalendarSelection();
+            });
+            footer.querySelector('.lp-btn-cancel').addEventListener('click', (e) => {
+                e.stopPropagation();
+                cancelCalendarSelection();
+            });
+
+            // 6) Sync initial button states
+            syncSidebarStates();
+        }
+
+        // --- Preset click handler ---
+        function handlePresetClick(preset) {
+            const today = new Date();
+            let from, to;
+            const fmt = d => d.toISOString().slice(0, 10);
+
+            switch (preset) {
+                case 'ytd': {
+                    const dates = getYTDDates();
+                    from = dates.from; to = dates.to;
+                    break;
+                }
+                case 'last30': {
+                    to = fmt(today);
+                    const d = new Date(today); d.setDate(d.getDate() - 30);
+                    from = fmt(d);
+                    break;
+                }
+                case 'last90': {
+                    to = fmt(today);
+                    const d = new Date(today); d.setDate(d.getDate() - 90);
+                    from = fmt(d);
+                    break;
+                }
+                case 'last6m': {
+                    to = fmt(today);
+                    const d = new Date(today); d.setMonth(d.getMonth() - 6);
+                    from = fmt(d);
+                    break;
+                }
+            }
+            if (from && to) {
+                selectedQs = [];
+                selectedMs = [];
+                _pendingFrom = from;
+                _pendingTo = to;
+                _quarterSyncing = true;
+                dateRangePicker.setDateRange(from, to);
+                _quarterSyncing = false;
+                syncSidebarStates();
+            }
+        }
+
+        // --- FY month ordering: Apr=0, May=1, ..., Mar=11 ---
+        const FY_ORDER = [4,5,6,7,8,9,10,11,12,1,2,3];
+        function fyIndex(m) { return FY_ORDER.indexOf(m); }
+
+        function monthStartDate(month, fyYear) {
+            const yr = month >= 4 ? fyYear : fyYear + 1;
+            return `${yr}-${String(month).padStart(2, '0')}-01`;
+        }
+        function monthEndDate(month, fyYear) {
+            const yr = month >= 4 ? fyYear : fyYear + 1;
+            const lastDay = new Date(yr, month, 0).getDate();
+            return `${yr}-${String(month).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+        }
+
+        // --- Month multi-select handler (contiguous range, like quarters) ---
+        function handleMonthClick(month) {
+            if (selectedMs.length === 0) {
+                selectedMs = [month];
+            } else {
+                const minIdx = Math.min(...selectedMs.map(fyIndex));
+                const maxIdx = Math.max(...selectedMs.map(fyIndex));
+                const clickIdx = fyIndex(month);
+                if (clickIdx < minIdx || clickIdx > maxIdx) {
+                    // Extend range to include clicked month
+                    const newMin = Math.min(clickIdx, minIdx);
+                    const newMax = Math.max(clickIdx, maxIdx);
+                    selectedMs = FY_ORDER.slice(newMin, newMax + 1);
+                } else {
+                    // Clicked within existing range — reset to just this month
+                    selectedMs = [month];
+                }
+            }
+
+            const fyYear = getFyStartYear();
+            const sorted = selectedMs.slice().sort((a, b) => fyIndex(a) - fyIndex(b));
+            const first = sorted[0];
+            const last = sorted[sorted.length - 1];
+            _pendingFrom = monthStartDate(first, fyYear);
+            _pendingTo = monthEndDate(last, fyYear);
+
+            selectedQs = [];
+            _quarterSyncing = true;
+            dateRangePicker.setDateRange(_pendingFrom, _pendingTo);
+            _quarterSyncing = false;
+            syncSidebarStates();
+        }
+
+        // --- Quarter selection inside sidebar (preview only, no loadDashboard) ---
+        function toggleQuarterInSidebar(q) {
+            selectedMs = [];  // clear month selection when picking quarters
+            if (selectedQs.length === 0) {
+                selectedQs = [q];
+            } else {
+                const min = Math.min(...selectedQs);
+                const max = Math.max(...selectedQs);
+                if (q === min - 1 || q === max + 1) {
+                    const newMin = Math.min(q, min);
+                    const newMax = Math.max(q, max);
+                    selectedQs = Array.from({ length: newMax - newMin + 1 }, (_, i) => newMin + i);
+                } else {
+                    selectedQs = [q];
+                }
+            }
+            // Preview on picker
+            const fyYear = getFyStartYear();
+            const min = Math.min(...selectedQs);
+            const max = Math.max(...selectedQs);
+            _pendingFrom = quarterFrom(min, fyYear);
+            _pendingTo = quarterTo(max, fyYear);
+            _quarterSyncing = true;
+            dateRangePicker.setDateRange(_pendingFrom, _pendingTo);
+            _quarterSyncing = false;
+            syncSidebarStates();
+        }
+
+        // --- Sync active states on sidebar buttons + footer preview ---
+        function syncSidebarStates() {
+            // Quarter buttons
+            document.querySelectorAll('.lp-sidebar .q-btn').forEach(b => {
+                b.classList.toggle('active', selectedQs.includes(+b.dataset.q));
+            });
+
+            // Preset buttons — check if pending range matches a preset
+            const from = _pendingFrom || document.getElementById('fromDate').value;
+            const to = _pendingTo || document.getElementById('toDate').value;
+            const today = new Date().toISOString().slice(0, 10);
+            const ytd = getYTDDates();
+
+            document.querySelectorAll('.lp-sidebar .lp-sidebar-btn').forEach(btn => {
+                let match = false;
+                const p = btn.dataset.preset;
+                if (p === 'ytd' && from === ytd.from && to === ytd.to) match = true;
+                else if (p === 'last30') {
+                    const d = new Date(); d.setDate(d.getDate() - 30);
+                    if (from === d.toISOString().slice(0, 10) && to === today) match = true;
+                } else if (p === 'last90') {
+                    const d = new Date(); d.setDate(d.getDate() - 90);
+                    if (from === d.toISOString().slice(0, 10) && to === today) match = true;
+                } else if (p === 'last6m') {
+                    const d = new Date(); d.setMonth(d.getMonth() - 6);
+                    if (from === d.toISOString().slice(0, 10) && to === today) match = true;
+                }
+                btn.classList.toggle('active', match);
+            });
+
+            // Month buttons
+            document.querySelectorAll('.lp-sidebar .m-btn').forEach(b => {
+                b.classList.toggle('active', selectedMs.includes(parseInt(b.dataset.m)));
+            });
+
+            // Footer preview
+            const preview = document.querySelector('.lp-footer-preview');
+            if (preview) preview.textContent = formatDateRangeLabel(from, to);
+
+            // Restore trigger label (Litepicker overwrites it on setDateRange)
+            setTimeout(updateDateRangeLabel, 0);
+        }
+
+        // --- Apply: commit pending dates and load dashboard ---
+        function applyCalendarSelection() {
+            if (_pendingFrom && _pendingTo) {
+                document.getElementById('fromDate').value = _pendingFrom;
+                document.getElementById('toDate').value = _pendingTo;
+            }
+            updateDateRangeLabel();
+            _applyClicked = true;
+            dateRangePicker.hide();
+            _pendingFrom = null;
+            _pendingTo = null;
+            loadDashboard();
+        }
+
+        // --- Cancel: revert to committed dates and close ---
+        function cancelCalendarSelection() {
+            const f = document.getElementById('fromDate').value;
+            const t = document.getElementById('toDate').value;
+            _quarterSyncing = true;
+            dateRangePicker.setDateRange(f, t);
+            _quarterSyncing = false;
+            selectedQs = _savedSelectedQs.slice();  // restore quarter selection
+            selectedMs = _savedSelectedMs.slice();  // restore month selection
+            _pendingFrom = null;
+            _pendingTo = null;
+            _applyClicked = true;  // prevent hide handler from double-reverting
+            dateRangePicker.hide();
+        }
+
         // ===== INIT =====
         window.addEventListener('load', async () => {
             // Set YTD default dates (1 April of current FY → today)
             const ytd = getYTDDates();
             document.getElementById('fromDate').value = ytd.from;
             document.getElementById('toDate').value = ytd.to;
+            updateDateRangeLabel();
 
-            // Clear quarter selection on manual date change
-            document.getElementById('fromDate').addEventListener('change', clearQuarterSelection);
-            document.getElementById('toDate').addEventListener('change', clearQuarterSelection);
+            // Initialize Litepicker date range calendar
+            dateRangePicker = new Litepicker({
+                element: document.getElementById('dateRangeTrigger'),
+                singleMode: false,
+                allowRepick: true,
+                numberOfMonths: 2,
+                numberOfColumns: 2,
+                format: 'YYYY-MM-DD',
+                startDate: ytd.from,
+                endDate: ytd.to,
+                showTooltip: true,
+                tooltipText: { one: 'day', other: 'days' },
+                autoApply: false,
+                mobileFriendly: true,
+                dropdowns: { minYear: 2020, maxYear: new Date().getFullYear() + 1, months: true, years: true },
+                setup: (picker) => {
+                    picker.on('selected', (date1, date2) => {
+                        _pendingFrom = date1.format('YYYY-MM-DD');
+                        _pendingTo = date2.format('YYYY-MM-DD');
+                        if (!_quarterSyncing) { selectedQs = []; selectedMs = []; }
+                        syncSidebarStates();
+                    });
+                    // With autoApply:false, manual calendar clicks fire 'preselect' not 'selected'
+                    picker.on('preselect', (date1, date2) => {
+                        if (!date1 || !date2) return;  // ignore partial selection (only start date picked)
+                        _pendingFrom = date1.format('YYYY-MM-DD');
+                        _pendingTo = date2.format('YYYY-MM-DD');
+                        selectedQs = [];  // manual pick always clears quarters
+                        selectedMs = [];  // manual pick always clears months
+                        syncSidebarStates();
+                    });
+                    picker.on('render', () => {
+                        setTimeout(injectCalendarSidebar, 0);
+                        setTimeout(updateDateRangeLabel, 0);
+                    });
+                    picker.on('show', () => {
+                        _pendingFrom = document.getElementById('fromDate').value;
+                        _pendingTo = document.getElementById('toDate').value;
+                        _savedSelectedQs = selectedQs.slice();   // snapshot for cancel/revert
+                        _savedSelectedMs = selectedMs.slice();
+                        setTimeout(injectCalendarSidebar, 0);
+                        // Prevent calendar from overflowing viewport on right
+                        setTimeout(() => {
+                            repositionCalendar();
+                        }, 20);
+                    });
+                    picker.on('hide', () => {
+                        if (!_applyClicked && _pendingFrom !== null) {
+                            // Click-outside = Cancel → revert to committed dates
+                            const f = document.getElementById('fromDate').value;
+                            const t = document.getElementById('toDate').value;
+                            _quarterSyncing = true;
+                            dateRangePicker.setDateRange(f, t);
+                            _quarterSyncing = false;
+                            selectedQs = _savedSelectedQs.slice();  // restore quarter selection
+                            selectedMs = _savedSelectedMs.slice();  // restore month selection
+                        }
+                        _pendingFrom = null;
+                        _pendingTo = null;
+                        _applyClicked = false;
+                        setTimeout(updateDateRangeLabel, 0);
+                    });
+                }
+            });
 
             await loadCompanies();    // Fast DB query — no Tally, loads company dropdown
             loadDashboard();          // Start rendering immediately

@@ -368,6 +368,77 @@ function runMigrations(db) {
     if (!cols2.includes('city'))        { db.exec("ALTER TABLE companies ADD COLUMN city TEXT DEFAULT ''");        console.log('[Migration M4] Added city column.'); }
     if (!cols2.includes('location'))    { db.exec("ALTER TABLE companies ADD COLUMN location TEXT DEFAULT ''");    console.log('[Migration M4] Added location column.'); }
     if (!cols2.includes('entity_type')) { db.exec("ALTER TABLE companies ADD COLUMN entity_type TEXT DEFAULT ''"); console.log('[Migration M4] Added entity_type column.'); }
+
+    // Migration M5: Excel Upload Tables
+    const hasExcelUploads = db.prepare(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='excel_uploads'"
+    ).get();
+    if (!hasExcelUploads) {
+        db.exec(`
+            CREATE TABLE IF NOT EXISTS upload_categories (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                slug TEXT NOT NULL UNIQUE,
+                display_name TEXT NOT NULL,
+                description TEXT,
+                expected_columns TEXT DEFAULT '[]',
+                is_active INTEGER DEFAULT 1,
+                sort_order INTEGER DEFAULT 0,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+
+            CREATE TABLE IF NOT EXISTS excel_uploads (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                company_id INTEGER REFERENCES companies(id) ON DELETE CASCADE,
+                category TEXT NOT NULL,
+                period_month TEXT NOT NULL,
+                original_filename TEXT NOT NULL,
+                stored_filename TEXT NOT NULL,
+                file_size INTEGER DEFAULT 0,
+                sheet_name TEXT,
+                row_count INTEGER DEFAULT 0,
+                uploaded_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_excel_uploads_slot
+                ON excel_uploads(COALESCE(company_id, 0), category, period_month);
+            CREATE INDEX IF NOT EXISTS idx_excel_uploads_company
+                ON excel_uploads(company_id, category, period_month);
+
+            CREATE TABLE IF NOT EXISTS excel_data (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                upload_id INTEGER NOT NULL REFERENCES excel_uploads(id) ON DELETE CASCADE,
+                company_id INTEGER REFERENCES companies(id) ON DELETE CASCADE,
+                period_month TEXT NOT NULL,
+                category TEXT NOT NULL,
+                row_num INTEGER NOT NULL,
+                row_data TEXT NOT NULL,
+                UNIQUE(upload_id, row_num)
+            );
+            CREATE INDEX IF NOT EXISTS idx_excel_data_lookup
+                ON excel_data(company_id, category, period_month);
+            CREATE INDEX IF NOT EXISTS idx_excel_data_upload
+                ON excel_data(upload_id);
+        `);
+
+        // Seed default upload categories
+        const insertCat = db.prepare(
+            'INSERT OR IGNORE INTO upload_categories (slug, display_name, description, expected_columns, sort_order) VALUES (?, ?, ?, ?, ?)'
+        );
+        const categories = [
+            ['revenue', 'Revenue', 'Bill-wise revenue with patient and doctor details', '["Date","Bill No","Patient Name","Doctor","Department","Amount","Payment Mode"]', 1],
+            ['direct_income', 'Direct Income', 'Direct income breakdowns', '["Date","Description","Amount","Source"]', 2],
+            ['purchase', 'Purchases', 'Purchase details and stock transfers', '["Date","Invoice No","Supplier","Item","Quantity","Amount"]', 3],
+            ['direct_expenses', 'Direct Expenses', 'Doctor consultancy fees and direct costs', '["Date","Doctor Name","Department","Consultations","Amount"]', 4],
+            ['indirect_expenses', 'Indirect Expenses', 'Administrative and overhead expenses', '["Date","Description","Category","Amount"]', 5],
+            ['indirect_income', 'Indirect Income', 'Other income sources', '["Date","Description","Amount","Source"]', 6],
+            ['opening_stock', 'Opening Stock', 'Opening stock position', '["Item Name","Stock Group","Quantity","Value"]', 7],
+            ['closing_stock', 'Closing Stock', 'Closing stock position', '["Item Name","Stock Group","Quantity","Value"]', 8],
+            ['loans', 'Loans', 'Loan details and schedules', '["Lender","Loan Type","Outstanding","EMI","Due Date"]', 9],
+            ['custom', 'Custom Data', 'Any other supplementary Excel data', '[]', 99],
+        ];
+        for (const c of categories) insertCat.run(...c);
+
+        console.log('[Migration M5] Created Excel upload tables and seeded categories.');
+    }
 }
 
 module.exports = { initDatabase, getDbPath, DB_DIR };

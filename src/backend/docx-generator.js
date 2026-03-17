@@ -310,8 +310,8 @@ function buildOpExTrend(data) {
 
 // ── Section 3: Liquidity & Working Capital ──
 
-function buildCashPosition(data) {
-    const children = [heading('3. Liquidity & Working Capital'), subheading('3.1 Cash Position')];
+function buildCashPosition(data, sn) {
+    const children = [heading(`${sn || 3}. Liquidity & Working Capital`), subheading(`${sn || 3}.1 Cash Position`)];
 
     const cp = data.cashPosition;
     const rows = [
@@ -370,8 +370,8 @@ function buildAgeingTable(title, sectionNum, ageData) {
 
 // ── Section 4: Statutory & Tax Compliance ──
 
-function buildGSTSummary(data) {
-    const children = [heading('4. Statutory & Tax Compliance'), subheading('4.1 GST Summary')];
+function buildGSTSummary(data, sn) {
+    const children = [heading(`${sn || 4}. Statutory & Tax Compliance`), subheading(`${sn || 4}.1 GST Summary`)];
 
     if (!data.gstSummary || data.gstSummary.length === 0) {
         children.push(bodyText('GST module not synced — no GST data available for this period.', { italics: true, color: '94a3b8' }));
@@ -403,16 +403,16 @@ function buildGSTSummary(data) {
     return children;
 }
 
-function buildTDSNote() {
+function buildTDSNote(sn) {
     return [
-        subheading('4.2 TDS / TCS'),
+        subheading(`${sn || 4}.2 TDS / TCS`),
         bodyText('TDS/TCS data is not available in the current sync. Please ensure TDS/TCS data is synced from Tally for complete compliance reporting.', { italics: true, color: '94a3b8' }),
         emptyLine(),
     ];
 }
 
-function buildComplianceCalendar(data) {
-    const children = [subheading('4.3 Upcoming Compliance Deadlines')];
+function buildComplianceCalendar(data, sn) {
+    const children = [subheading(`${sn || 4}.3 Upcoming Compliance Deadlines`)];
 
     if (!data.complianceCalendar || data.complianceCalendar.length === 0) {
         children.push(bodyText('No upcoming deadlines in the next 60 days.'));
@@ -435,17 +435,314 @@ function buildComplianceCalendar(data) {
     return children;
 }
 
-function buildAuditStatus() {
+function buildAuditStatus(sn) {
     return [
-        subheading('4.4 Audit & Notice Status'),
+        subheading(`${sn}.4 Audit & Notice Status`),
         bodyText('[To be filled by management — note any pending tax assessments, notices, or audit observations here.]', { italics: true, color: '94a3b8' }),
         emptyLine(),
     ];
 }
 
+// ── Section: Pharma Sales Insights (conditional) ──
+
+function buildPharmaInsights(data, subNum) {
+    const children = [];
+    const p = data.pharmaInsights;
+    if (!p) return children;
+
+    children.push(subheading(`${subNum} Pharma Sales Insights`));
+
+    // KPI summary table
+    const k = p.kpis;
+    const kpiRows = [
+        new TableRow({ children: [
+            headerCell('Total Sales', 20), headerCell('Gross Profit', 20), headerCell('Margin %', 15),
+            headerCell('Avg Bill Value', 20), headerCell('Unique Bills', 12), headerCell('Qty Sold', 13),
+        ]}),
+        new TableRow({ children: [
+            currCell(k.totalSalesAmount), currCell(k.computedGrossProfit),
+            pctCell(k.profitMarginPct), currCell(k.avgBillValue),
+            dataCell(k.uniqueBills.toLocaleString('en-IN'), { right: true }),
+            dataCell(k.totalQtySold.toLocaleString('en-IN'), { right: true }),
+        ]}),
+    ];
+    children.push(new Table({ rows: kpiRows, width: { size: 100, type: WidthType.PERCENTAGE } }));
+    children.push(emptyLine());
+
+    // Top drugs by revenue
+    if (p.topDrugsByRevenue?.length) {
+        children.push(bodyText('Top 10 Drugs by Revenue:', { bold: true }));
+        const drugRevRows = [
+            new TableRow({ children: [headerCell('Drug Name', 50), headerCell('Revenue (₹)', 30), headerCell('Qty', 20)] }),
+        ];
+        p.topDrugsByRevenue.forEach((d, i) => {
+            const shaded = i % 2 === 1;
+            drugRevRows.push(new TableRow({ children: [
+                dataCell(d.name, { shaded }), currCell(d.total, { shaded }),
+                dataCell(Math.round(d.qty).toLocaleString('en-IN'), { right: true, shaded }),
+            ]}));
+        });
+        children.push(new Table({ rows: drugRevRows, width: { size: 100, type: WidthType.PERCENTAGE } }));
+        children.push(emptyLine());
+    }
+
+    // Top drugs by profit
+    if (p.topDrugsByProfit?.length) {
+        children.push(bodyText('Top 10 Drugs by Gross Profit:', { bold: true }));
+        const drugProfRows = [
+            new TableRow({ children: [headerCell('Drug Name', 50), headerCell('Profit (₹)', 25), headerCell('Margin %', 25)] }),
+        ];
+        p.topDrugsByProfit.forEach((d, i) => {
+            const shaded = i % 2 === 1;
+            drugProfRows.push(new TableRow({ children: [
+                dataCell(d.name, { shaded }), currCell(d.profit, { shaded }),
+                pctCell(d.marginPct, { shaded }),
+            ]}));
+        });
+        children.push(new Table({ rows: drugProfRows, width: { size: 100, type: WidthType.PERCENTAGE } }));
+        children.push(emptyLine());
+    }
+
+    // Doctor revenue
+    if (p.doctorRevenue?.length) {
+        children.push(bodyText('Top 5 Doctors by Revenue:', { bold: true }));
+        const docRows = [
+            new TableRow({ children: [headerCell('Doctor', 50), headerCell('Revenue (₹)', 30), headerCell('Bills', 20)] }),
+        ];
+        p.doctorRevenue.forEach((d, i) => {
+            const shaded = i % 2 === 1;
+            docRows.push(new TableRow({ children: [
+                dataCell(d.name, { shaded }), currCell(d.total, { shaded }),
+                dataCell(d.billCount.toLocaleString('en-IN'), { right: true, shaded }),
+            ]}));
+        });
+        children.push(new Table({ rows: docRows, width: { size: 100, type: WidthType.PERCENTAGE } }));
+        children.push(emptyLine());
+    }
+
+    return children;
+}
+
+// ── Section: Inventory & Stock Health (conditional) ──
+
+function buildStockHealth(data, sn) {
+    const children = [];
+    const s = data.closingStockInsights;
+    if (!s) return children;
+
+    const k = s.kpis;
+
+    // Section heading with snapshot month
+    const monthLabel = s.latestMonth
+        ? new Date(s.latestMonth + '-01').toLocaleString('en-IN', { month: 'long', year: 'numeric' })
+        : '';
+    children.push(heading(`${sn}. Inventory & Stock Health`));
+    if (monthLabel) {
+        children.push(bodyText(`Snapshot as at ${monthLabel}`, { italics: true, color: '64748b' }));
+    }
+
+    // 3.1 Stock Position Summary
+    children.push(subheading(`${sn}.1 Stock Position Summary`));
+    const posRows = [
+        new TableRow({ children: [headerCell('Metric', 40), headerCell('Value', 30), headerCell('', 30)] }),
+        new TableRow({ children: [dataCell('Total Stock Value (MRP)'), currCell(k.totalStockValue), dataCell('')] }),
+        new TableRow({ children: [dataCell('Purchase Value', { shaded: true }), currCell(k.totalPurchaseValue, { shaded: true }), dataCell('', { shaded: true })] }),
+        new TableRow({ children: [dataCell('Margin %'), dataCell(`${k.marginPct}%`, { right: true }), dataCell('')] }),
+        new TableRow({ children: [dataCell('Active SKUs', { shaded: true }), dataCell(k.activeSKUs.toLocaleString('en-IN'), { right: true, shaded: true }), dataCell('', { shaded: true })] }),
+        new TableRow({ children: [dataCell('Total Batches'), dataCell(k.totalBatches.toLocaleString('en-IN'), { right: true }), dataCell('')] }),
+    ];
+    children.push(new Table({ rows: posRows, width: { size: 100, type: WidthType.PERCENTAGE } }));
+    children.push(emptyLine());
+
+    // 3.2 Expiry Risk Analysis
+    children.push(subheading(`${sn}.2 Expiry Risk Analysis`));
+
+    const totalVal = k.totalStockValue || 1;
+    const safePct = (k.safeStockValue / totalVal * 100).toFixed(1);
+    const nearPct = (k.nearExpiryStockValue / totalVal * 100).toFixed(1);
+    const expPct = (k.expiredStockValue / totalVal * 100).toFixed(1);
+
+    const expiryRows = [
+        new TableRow({ children: [headerCell('Category', 30), headerCell('Value (₹)', 25), headerCell('% of Total', 20), headerCell('Batches', 25)] }),
+        new TableRow({ children: [dataCell('Safe Stock'), currCell(k.safeStockValue), pctCell(parseFloat(safePct)), dataCell('-', { right: true })] }),
+        new TableRow({ children: [dataCell('Near-Expiry (within 3 months)', { shaded: true }), currCell(k.nearExpiryStockValue, { shaded: true }), pctCell(parseFloat(nearPct), { shaded: true }), dataCell(String(k.nearExpiryBatchCount), { right: true, shaded: true })] }),
+        new TableRow({ children: [dataCell('Expired', { bold: true }), currCell(k.expiredStockValue, { bold: true }), pctCell(parseFloat(expPct), { bold: true }), dataCell(String(k.expiredBatchCount), { right: true, bold: true })] }),
+    ];
+    children.push(new Table({ rows: expiryRows, width: { size: 100, type: WidthType.PERCENTAGE } }));
+    children.push(emptyLine());
+
+    // Expired items table
+    if (s.expiredItems?.length) {
+        children.push(bodyText('Top Expired Batches (by value):', { bold: true }));
+        const expItemRows = [
+            new TableRow({ children: [headerCell('Product', 30), headerCell('Manufacturer', 20), headerCell('Batch', 12), headerCell('Expiry', 13), headerCell('Qty', 10), headerCell('Value (₹)', 15)] }),
+        ];
+        s.expiredItems.forEach((item, i) => {
+            const shaded = i % 2 === 1;
+            expItemRows.push(new TableRow({ children: [
+                dataCell(item.product.length > 30 ? item.product.slice(0, 28) + '..' : item.product, { shaded }),
+                dataCell(item.manufacturer.length > 20 ? item.manufacturer.slice(0, 18) + '..' : item.manufacturer, { shaded }),
+                dataCell(item.batchNo, { shaded }),
+                dataCell(item.expiryDate, { shaded }),
+                dataCell(String(item.avlQty), { right: true, shaded }),
+                currCell(item.stockValue, { shaded }),
+            ]}));
+        });
+        children.push(new Table({ rows: expItemRows, width: { size: 100, type: WidthType.PERCENTAGE } }));
+        children.push(emptyLine());
+    }
+
+    // Near-expiry items table
+    if (s.nearExpiryItems?.length) {
+        children.push(bodyText('Near-Expiry Batches (expiring within 3 months):', { bold: true }));
+        const neItemRows = [
+            new TableRow({ children: [headerCell('Product', 30), headerCell('Manufacturer', 20), headerCell('Batch', 12), headerCell('Expiry', 13), headerCell('Qty', 10), headerCell('Value (₹)', 15)] }),
+        ];
+        s.nearExpiryItems.forEach((item, i) => {
+            const shaded = i % 2 === 1;
+            neItemRows.push(new TableRow({ children: [
+                dataCell(item.product.length > 30 ? item.product.slice(0, 28) + '..' : item.product, { shaded }),
+                dataCell(item.manufacturer.length > 20 ? item.manufacturer.slice(0, 18) + '..' : item.manufacturer, { shaded }),
+                dataCell(item.batchNo, { shaded }),
+                dataCell(item.expiryDate, { shaded }),
+                dataCell(String(item.avlQty), { right: true, shaded }),
+                currCell(item.stockValue, { shaded }),
+            ]}));
+        });
+        children.push(new Table({ rows: neItemRows, width: { size: 100, type: WidthType.PERCENTAGE } }));
+        children.push(emptyLine());
+    }
+
+    // 3.3 Slow-Moving Inventory
+    if (s.slowMovingItems?.length) {
+        children.push(subheading(`${sn}.3 Slow-Moving Inventory`));
+        children.push(bodyText(`Total slow-moving value: ${fmtINR(k.slowMovingValue)} across ${k.slowMovingBatchCount} batches (received over 1 year ago).`));
+        const smRows = [
+            new TableRow({ children: [headerCell('Product', 30), headerCell('Manufacturer', 22), headerCell('Received', 15), headerCell('Qty', 13), headerCell('Value (₹)', 20)] }),
+        ];
+        s.slowMovingItems.forEach((item, i) => {
+            const shaded = i % 2 === 1;
+            smRows.push(new TableRow({ children: [
+                dataCell(item.product.length > 30 ? item.product.slice(0, 28) + '..' : item.product, { shaded }),
+                dataCell(item.manufacturer.length > 22 ? item.manufacturer.slice(0, 20) + '..' : item.manufacturer, { shaded }),
+                dataCell(item.receivedDate, { shaded }),
+                dataCell(String(item.avlQty), { right: true, shaded }),
+                currCell(item.stockValue, { shaded }),
+            ]}));
+        });
+        children.push(new Table({ rows: smRows, width: { size: 100, type: WidthType.PERCENTAGE } }));
+        children.push(emptyLine());
+    }
+
+    // 3.4 Supplier Concentration
+    const hasStockists = s.topStockists?.length > 0;
+    const hasMfg = s.topManufacturers?.length > 0;
+    if (hasStockists || hasMfg) {
+        children.push(subheading(`${sn}.4 Supplier Concentration`));
+
+        if (hasStockists) {
+            children.push(bodyText('Top Stockists by Stock Value:', { bold: true }));
+            const stRows = [
+                new TableRow({ children: [headerCell('Stockist', 50), headerCell('Stock Value (₹)', 30), headerCell('Batches', 20)] }),
+            ];
+            s.topStockists.forEach((st, i) => {
+                const shaded = i % 2 === 1;
+                stRows.push(new TableRow({ children: [
+                    dataCell(st.name, { shaded }), currCell(st.stockValue, { shaded }),
+                    dataCell(String(st.batchCount), { right: true, shaded }),
+                ]}));
+            });
+            children.push(new Table({ rows: stRows, width: { size: 100, type: WidthType.PERCENTAGE } }));
+            children.push(emptyLine());
+        }
+
+        if (hasMfg) {
+            children.push(bodyText('Top Manufacturers by Stock Value:', { bold: true }));
+            const mfgRows = [
+                new TableRow({ children: [headerCell('Manufacturer', 50), headerCell('Stock Value (₹)', 30), headerCell('Batches', 20)] }),
+            ];
+            s.topManufacturers.forEach((m, i) => {
+                const shaded = i % 2 === 1;
+                mfgRows.push(new TableRow({ children: [
+                    dataCell(m.name, { shaded }), currCell(m.stockValue, { shaded }),
+                    dataCell(String(m.batchCount), { right: true, shaded }),
+                ]}));
+            });
+            children.push(new Table({ rows: mfgRows, width: { size: 100, type: WidthType.PERCENTAGE } }));
+            children.push(emptyLine());
+        }
+    }
+
+    return children;
+}
+
+// ── Section: Key Action Items (conditional) ──
+
+const ACTION_COLORS = { high: 'dc2626', medium: 'f59e0b' };
+
+function buildActionItemsSection(data, sn) {
+    const children = [];
+    const items = data.actionItems;
+    if (!items || items.length === 0) return children;
+
+    children.push(heading(`${sn}. Key Action Items`));
+    children.push(bodyText('Auto-generated action items requiring management attention:', { italics: true, color: '64748b' }));
+    children.push(emptyLine());
+
+    const rows = [
+        new TableRow({ children: [headerCell('Priority', 12), headerCell('Category', 18), headerCell('Action Required', 70)] }),
+    ];
+
+    items.forEach((item, i) => {
+        const shaded = i % 2 === 1;
+        const prioColor = ACTION_COLORS[item.priority] || '64748b';
+        rows.push(new TableRow({ children: [
+            new TableCell({
+                children: [new Paragraph({
+                    children: [new TextRun({ text: item.priority.toUpperCase(), bold: true, size: 16, color: prioColor, font: 'Calibri' })],
+                    alignment: AlignmentType.CENTER,
+                    spacing: { before: 30, after: 30 },
+                })],
+                shading: shaded ? { type: ShadingType.SOLID, color: GREY } : undefined,
+                borders: cellBorders,
+            }),
+            dataCell(item.category, { bold: true, shaded }),
+            dataCell(item.description, { shaded }),
+        ]}));
+    });
+
+    children.push(new Table({ rows, width: { size: 100, type: WidthType.PERCENTAGE } }));
+    children.push(emptyLine());
+    return children;
+}
+
 // ── Main generator ──
 
 async function generateDocx(cfoData, res, filename) {
+    // Dynamic section numbering
+    let sn = 1;
+
+    const hasStockHealth = !!cfoData.closingStockInsights;
+    const hasActionItems = cfoData.actionItems && cfoData.actionItems.length > 0;
+
+    // Section 1: Executive Summary (always sn=1)
+    // Section 2: Profitability & Operations (always sn=2)
+    const profitSn = 2;
+    const pharmaSubNum = `${profitSn}.5`;
+
+    // Section 3 (or next): Inventory (conditional)
+    sn = 3;
+    const stockSn = hasStockHealth ? sn++ : null;
+
+    // Next: Liquidity & Working Capital
+    const liqSn = sn++;
+
+    // Next: Statutory & Tax
+    const taxSn = sn++;
+
+    // Next: Action Items (conditional)
+    const actionSn = hasActionItems ? sn++ : null;
+
     const children = [
         ...buildTitleSection(cfoData),
         ...buildExecutiveSummary(cfoData),
@@ -453,13 +750,16 @@ async function generateDocx(cfoData, res, filename) {
         ...buildColumnarPL(cfoData),
         ...buildRevenueConcentration(cfoData),
         ...buildOpExTrend(cfoData),
-        ...buildCashPosition(cfoData),
-        ...buildAgeingTable('Accounts Receivable Ageing', '3.2', cfoData.arAgeing),
-        ...buildAgeingTable('Accounts Payable Ageing', '3.3', cfoData.apAgeing),
-        ...buildGSTSummary(cfoData),
-        ...buildTDSNote(),
-        ...buildComplianceCalendar(cfoData),
-        ...buildAuditStatus(),
+        ...buildPharmaInsights(cfoData, pharmaSubNum),
+        ...(stockSn ? buildStockHealth(cfoData, stockSn) : []),
+        ...buildCashPosition(cfoData, liqSn),
+        ...buildAgeingTable('Accounts Receivable Ageing', `${liqSn}.2`, cfoData.arAgeing),
+        ...buildAgeingTable('Accounts Payable Ageing', `${liqSn}.3`, cfoData.apAgeing),
+        ...buildGSTSummary(cfoData, taxSn),
+        ...buildTDSNote(taxSn),
+        ...buildComplianceCalendar(cfoData, taxSn),
+        ...buildAuditStatus(taxSn),
+        ...(actionSn ? buildActionItemsSection(cfoData, actionSn) : []),
         // Footer
         new Paragraph({
             children: [],
