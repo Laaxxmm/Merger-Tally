@@ -152,21 +152,14 @@
         .filter-chip-close:hover { background: #94a3b8; color: #fff; }
 
         /* Geo sidebar & dropdown selects */
-        .geo-select { width: 100%; background: #f8fafc; border: 1px solid #cbd5e1;
+        .geo-select { width: auto; min-width: 100px; background: #f8fafc; border: 1px solid #cbd5e1;
                       color: #334155; border-radius: 8px; font-size: 0.8rem;
-                      padding: 7px 10px; cursor: pointer; transition: border-color 0.15s;
-                      appearance: auto; margin-bottom: 2px; }
+                      padding: 5px 10px; cursor: pointer; transition: border-color 0.15s;
+                      appearance: auto; }
         .geo-select:focus { outline: none; border-color: #3b82f6;
                             box-shadow: 0 0 0 2px rgba(59,130,246,0.15); }
 
-        .geo-sidebar { width: 170px; min-width: 170px; background: #fff;
-                       border: 1px solid #e2e8f0; border-radius: 16px;
-                       padding: 16px 12px; overflow-y: auto;
-                       max-height: calc(100vh - 2rem); position: sticky; top: 1rem; }
-        .geo-sidebar .section-label { font-size: 0.65rem; font-weight: 600;
-            text-transform: uppercase; color: #94a3b8; letter-spacing: 0.05em;
-            margin-bottom: 6px; margin-top: 14px; }
-        .geo-sidebar .section-label:first-child { margin-top: 0; }
+        /* Geo filter bar select styling */
 
         input[type="date"], input[type="text"], input[type="number"], select {
             background: #f8fafc;
@@ -275,39 +268,33 @@
             box-shadow: 0 1px 3px rgba(59,130,246,0.3); font-family: 'Inter', sans-serif; white-space: nowrap;
         }
         .lp-btn-apply:hover { background: #2563eb !important; }
+
+        /* ===== MOBILE RESPONSIVE ===== */
+
+        /* Closing Stock card: span col 4 rows 1-2 only on md+ */
+        @media (min-width: 768px) {
+            .cstk-grid-span { grid-column: 4; grid-row: 1 / 3; }
+        }
+
+        /* Smaller chart heights on phones */
+        @media (max-width: 640px) {
+            .chart-container { height: 220px !important; }
+            div[style*="height:400px"] { height: 260px !important; }
+            div[style*="height:280px"] { height: 220px !important; }
+            div[style*="height:300px"] { height: 220px !important; }
+            div[style*="height:250px"] { height: 200px !important; }
+        }
     </style>
 </head>
 
 <body class="min-h-screen">
-    <div id="app" class="max-w-[1600px] mx-auto p-4 flex gap-4 items-start">
-
-        <!-- Geo Filter Sidebar -->
-        <aside id="geoSidebar" class="geo-sidebar">
-            <div class="section-label">Type</div>
-            <select id="typeSelect" class="geo-select" onchange="toggleGeoSelect(this, 'type')">
-                <option value="All" selected>All</option>
-                <option value="Clinic">Clinic</option>
-                <option value="Pharma">Pharma</option>
-            </select>
-            <div class="section-label">State</div>
-            <select id="stateSelect" class="geo-select" onchange="toggleGeoSelect(this, 'state')">
-                <option value="" selected>All</option>
-            </select>
-            <div class="section-label">City</div>
-            <select id="citySelect" class="geo-select" onchange="toggleGeoSelect(this, 'city')">
-                <option value="" selected>All</option>
-            </select>
-            <div class="section-label">Location</div>
-            <select id="locationSelect" class="geo-select" onchange="toggleGeoSelect(this, 'location')">
-                <option value="" selected>All</option>
-            </select>
-        </aside>
+    <div id="app" class="max-w-[1600px] mx-auto p-2 sm:p-4">
 
         <!-- Main Content -->
-        <div id="mainContent" class="flex-1 min-w-0">
+        <div id="mainContent" class="min-w-0">
 
         <!-- Header -->
-        <header class="bg-white rounded-2xl shadow-sm border border-slate-200 px-6 py-4 mb-6 flex items-center justify-between">
+        <header class="bg-white rounded-2xl shadow-sm border border-slate-200 px-3 sm:px-6 py-3 sm:py-4 mb-4 sm:mb-6 flex flex-wrap items-center justify-between gap-3">
             <div class="flex items-center gap-3">
                 <div
                     class="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center font-bold text-lg text-white shadow-md">
@@ -321,7 +308,7 @@
                     <option>Loading...</option>
                 </select>
             </div>
-            <div class="flex items-center gap-4">
+            <div class="flex flex-wrap items-center gap-2 sm:gap-4">
                 <div id="tallyStatus" class="flex items-center gap-2 text-sm">
                     <span class="w-2 h-2 rounded-full bg-red-500"></span>
                     <span class="text-slate-500">Checking Tally...</span>
@@ -330,7 +317,7 @@
                     <input type="hidden" id="fromDate">
                     <input type="hidden" id="toDate">
                     <input type="text" id="dateRangeTrigger" readonly
-                        class="rounded-lg px-3 py-1.5 text-sm border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 cursor-pointer whitespace-nowrap w-[260px]"
+                        class="rounded-lg px-3 py-1.5 text-sm border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 cursor-pointer whitespace-nowrap w-full sm:w-[260px]"
                         value="Loading...">
                 </div>
                 <button onclick="openFileManager()"
@@ -360,6 +347,37 @@
             </div>
         </header>
 
+        <!-- Geo Filter Bar -->
+        <div id="geoFilterBar" class="bg-white rounded-xl shadow-sm border border-slate-200 px-4 py-2.5 mb-4 flex items-center gap-4 flex-wrap">
+            <span class="text-xs font-semibold text-slate-400 uppercase tracking-wide">Filters</span>
+            <div class="flex items-center gap-1.5">
+                <label class="text-xs font-medium text-slate-500">Type</label>
+                <select id="typeSelect" class="geo-select" onchange="toggleGeoSelect(this, 'type')">
+                    <option value="All" selected>All</option>
+                    <option value="Clinic">Clinic</option>
+                    <option value="Pharma">Pharma</option>
+                </select>
+            </div>
+            <div class="flex items-center gap-1.5">
+                <label class="text-xs font-medium text-slate-500">State</label>
+                <select id="stateSelect" class="geo-select" onchange="toggleGeoSelect(this, 'state')">
+                    <option value="" selected>All</option>
+                </select>
+            </div>
+            <div class="flex items-center gap-1.5">
+                <label class="text-xs font-medium text-slate-500">City</label>
+                <select id="citySelect" class="geo-select" onchange="toggleGeoSelect(this, 'city')">
+                    <option value="" selected>All</option>
+                </select>
+            </div>
+            <div class="flex items-center gap-1.5">
+                <label class="text-xs font-medium text-slate-500">Location</label>
+                <select id="locationSelect" class="geo-select" onchange="toggleGeoSelect(this, 'location')">
+                    <option value="" selected>All</option>
+                </select>
+            </div>
+        </div>
+
         <!-- Active Filter Chips -->
         <div id="filterChipsBar" class="hidden flex items-center gap-2 flex-wrap mb-3"></div>
 
@@ -377,7 +395,7 @@
         <!-- Highlighted KPI Cards -->
         <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-3" id="kpiHighlightRow"></div>
         <!-- KPI Cards Row: 3 incomes | Closing Stock (tall) / 3 expenses -->
-        <div class="grid grid-cols-4 gap-3 mb-6 relative" id="kpiGrid" style="grid-template-rows: auto auto;">
+        <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6 relative" id="kpiGrid" style="grid-template-rows: auto auto;">
             <!-- Filled dynamically -->
         </div>
 
@@ -420,7 +438,7 @@
 
     <!-- Analysis Drill-Down Overlay -->
     <div id="analysisPage" class="fixed inset-0 z-40 bg-slate-50 hidden overflow-y-auto">
-        <div class="max-w-[1400px] mx-auto p-6">
+        <div class="max-w-[1400px] mx-auto p-3 sm:p-6">
             <button id="analysisBackBtn" onclick="analysisGoBack()"
                 class="mb-4 flex items-center gap-2 text-slate-500 hover:text-slate-800 transition text-sm font-medium">
                 &#8592; <span id="analysisBackLabel">Back to Dashboard</span>
@@ -433,7 +451,7 @@
                         <canvas id="chartAnalysis"></canvas>
                     </div>
                 </div>
-                <div class="card rounded-xl p-5 overflow-y-auto" style="max-height:450px">
+                <div class="card rounded-xl p-5 overflow-y-auto overflow-x-auto" style="max-height:450px">
                     <div id="analysisTableWrap"></div>
                 </div>
             </div>
@@ -466,7 +484,7 @@
                         <h4 class="text-xs font-semibold text-slate-500 uppercase mb-2">Department-wise Performance</h4>
                         <div style="height:280px"><canvas id="chartSuppDept"></canvas></div>
                     </div>
-                    <div class="card rounded-xl p-4 overflow-y-auto" style="max-height:340px">
+                    <div class="card rounded-xl p-4 overflow-y-auto overflow-x-auto" style="max-height:340px">
                         <h4 class="text-xs font-semibold text-slate-500 uppercase mb-2">Doctor-wise Revenue</h4>
                         <div id="suppDoctorTable"></div>
                     </div>
@@ -525,7 +543,7 @@
                         <h4 class="text-xs font-semibold text-slate-500 uppercase mb-2">Stock Expiry Breakdown</h4>
                         <div style="height:280px"><canvas id="chartCstkExpiry"></canvas></div>
                     </div>
-                    <div class="card rounded-xl p-4 overflow-y-auto" style="max-height:340px">
+                    <div class="card rounded-xl p-4 overflow-y-auto overflow-x-auto" style="max-height:340px">
                         <h4 class="text-xs font-semibold text-slate-500 uppercase mb-2">Expired &amp; Near-Expiry Batches</h4>
                         <div id="cstkExpiryTable"></div>
                     </div>
@@ -547,7 +565,7 @@
                         <h4 class="text-xs font-semibold text-slate-500 uppercase mb-2">Product Category Distribution</h4>
                         <div style="height:280px"><canvas id="chartCstkCategory"></canvas></div>
                     </div>
-                    <div class="card rounded-xl p-4 overflow-y-auto" style="max-height:340px">
+                    <div class="card rounded-xl p-4 overflow-y-auto overflow-x-auto" style="max-height:340px">
                         <h4 class="text-xs font-semibold text-slate-500 uppercase mb-2">Slow-Moving Stock (Received &gt;1yr ago)</h4>
                         <div id="cstkSlowMovingTable"></div>
                     </div>
@@ -563,7 +581,7 @@
 
     <!-- Setup Modal -->
     <div id="setupModal" class="fixed inset-0 bg-black/30 hidden z-50 flex items-center justify-center">
-        <div class="bg-white rounded-2xl p-8 w-[500px] max-h-[80vh] overflow-y-auto shadow-xl border border-slate-200">
+        <div class="bg-white rounded-2xl p-4 sm:p-8 w-full max-w-[500px] mx-4 max-h-[80vh] overflow-y-auto shadow-xl border border-slate-200">
             <h2 class="text-lg font-bold mb-4 text-slate-800">&#9881; TallyVision Setup</h2>
             <div class="space-y-4">
                 <div>
@@ -685,7 +703,7 @@
     <!-- File Manager Modal -->
     <div id="fileManagerModal" class="fixed inset-0 bg-black/30 hidden z-50 flex items-center justify-center"
          onclick="if(event.target===this)closeFileManager()">
-        <div class="bg-white rounded-2xl p-6 w-[640px] max-h-[85vh] overflow-y-auto shadow-xl border border-slate-200"
+        <div class="bg-white rounded-2xl p-4 sm:p-6 w-full max-w-[640px] mx-4 max-h-[85vh] overflow-y-auto shadow-xl border border-slate-200"
              onclick="event.stopPropagation()">
             <!-- Header -->
             <div class="flex items-center justify-between mb-5">
@@ -715,7 +733,7 @@
                 </div>
             </div>
             <!-- Month Calendar Grid -->
-            <div id="fmMonthGrid" class="grid grid-cols-6 gap-2 mb-5"></div>
+            <div id="fmMonthGrid" class="grid grid-cols-3 sm:grid-cols-6 gap-2 mb-5"></div>
             <!-- Detail Panel -->
             <div id="fmDetailPanel" class="hidden border-t border-slate-200 pt-4">
                 <h4 class="text-sm font-semibold text-slate-700 mb-3" id="fmDetailTitle">April 2024</h4>
@@ -886,8 +904,8 @@
             gridHtml += incomes.map(k => regularCard(k)).join('');
             // Closing Stock spanning 2 rows (col 4, row 1-2)
             if (closingStock) {
-                gridHtml += `<div class="kpi-card px-3 py-2 relative flex flex-col justify-center${closingStock.onclick ? ' cursor-pointer' : ''}"
-                    style="border-left-color: ${closingStock.accent}; grid-column: 4; grid-row: 1 / 3;"
+                gridHtml += `<div class="kpi-card px-3 py-2 relative flex flex-col justify-center cstk-grid-span${closingStock.onclick ? ' cursor-pointer' : ''}"
+                    style="border-left-color: ${closingStock.accent}"
                     ${closingStock.onclick ? `onclick="${closingStock.onclick}"` : ''}>
                     <div class="flex items-center justify-between">
                         <p class="text-xs font-medium text-slate-500 uppercase tracking-wide">${closingStock.label}</p>

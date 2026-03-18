@@ -10,6 +10,8 @@
   },
   "dependencies": {
     "better-sqlite3": "^11.0.0",
+    "chart.js": "^4.5.1",
+    "chartjs-node-canvas": "^5.0.0",
     "cors": "^2.8.5",
     "docx": "^9.6.1",
     "exceljs": "^4.4.0",

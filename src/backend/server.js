@@ -164,11 +164,22 @@ function buildLedgerGroupMap(ids) {
  * indirectDebit = (PL, D, N) → Indirect Expenses + custom
  */
 function buildPLGroupSets(ids) {
+    // FIX: Use majority-vote to resolve conflicts when the same group_name has
+    // different (dr_cr, affects_gross_profit) across companies — prevents double-counting
     const groups = db.prepare(
-        `SELECT group_name, dr_cr, affects_gross_profit FROM account_groups WHERE company_id IN (${idPh(ids)}) AND bs_pl = 'PL'`
+        `SELECT group_name, dr_cr, affects_gross_profit, COUNT(*) as cnt
+         FROM account_groups WHERE company_id IN (${idPh(ids)}) AND bs_pl = 'PL'
+         GROUP BY group_name, dr_cr, affects_gross_profit`
     ).all(...ids);
-    const sets = { directCredit: new Set(), indirectCredit: new Set(), directDebit: new Set(), indirectDebit: new Set() };
+    // For each group_name, pick the classification with the highest company count
+    const best = {};
     for (const g of groups) {
+        if (!best[g.group_name] || g.cnt > best[g.group_name].cnt) {
+            best[g.group_name] = g;
+        }
+    }
+    const sets = { directCredit: new Set(), indirectCredit: new Set(), directDebit: new Set(), indirectDebit: new Set() };
+    for (const g of Object.values(best)) {
         if      (g.dr_cr === 'C' && g.affects_gross_profit === 'Y') sets.directCredit.add(g.group_name);
         else if (g.dr_cr === 'C' && g.affects_gross_profit === 'N') sets.indirectCredit.add(g.group_name);
         else if (g.dr_cr === 'D' && g.affects_gross_profit === 'Y') sets.directDebit.add(g.group_name);
@@ -592,34 +603,36 @@ function computeKPIData(ids, from, to) {
     }
 
     // COGS FIX: Include stock movement in Gross Profit
+    // FIX: Per-company aggregation — each company may have different TB sync dates;
+    // a single MAX(period_to) across all companies can miss companies at earlier dates.
     const stockGroups = getGroupTree(ids, 'Stock-in-Hand');
     let openingStock = 0, closingStock = 0;
 
     if (stockGroups.length > 0) {
         const stockPh = stockGroups.map(() => '?').join(',');
 
-        const firstPF = db.prepare(
-            `SELECT MIN(period_from) as pf FROM trial_balance
-             WHERE company_id IN (${idPh(ids)}) AND group_name IN (${stockPh}) AND period_from >= ?`
-        ).get(...ids, ...stockGroups, from)?.pf;
+        for (const cid of ids) {
+            const firstPF = db.prepare(
+                `SELECT MIN(period_from) as pf FROM trial_balance
+                 WHERE company_id = ? AND group_name IN (${stockPh}) AND period_from >= ?`
+            ).get(cid, ...stockGroups, from)?.pf;
+            if (firstPF) {
+                openingStock += db.prepare(
+                    `SELECT SUM(opening_balance) as val FROM trial_balance
+                     WHERE company_id = ? AND group_name IN (${stockPh}) AND period_from = ?`
+                ).get(cid, ...stockGroups, firstPF)?.val || 0;
+            }
 
-        if (firstPF) {
-            openingStock = db.prepare(
-                `SELECT SUM(opening_balance) as val FROM trial_balance
-                 WHERE company_id IN (${idPh(ids)}) AND group_name IN (${stockPh}) AND period_from = ?`
-            ).get(...ids, ...stockGroups, firstPF)?.val || 0;
-        }
-
-        const lastPT = db.prepare(
-            `SELECT MAX(period_to) as pt FROM trial_balance
-             WHERE company_id IN (${idPh(ids)}) AND group_name IN (${stockPh}) AND period_to <= ?`
-        ).get(...ids, ...stockGroups, to)?.pt;
-
-        if (lastPT) {
-            closingStock = db.prepare(
-                `SELECT SUM(closing_balance) as val FROM trial_balance
-                 WHERE company_id IN (${idPh(ids)}) AND group_name IN (${stockPh}) AND period_to = ?`
-            ).get(...ids, ...stockGroups, lastPT)?.val || 0;
+            const lastPT = db.prepare(
+                `SELECT MAX(period_to) as pt FROM trial_balance
+                 WHERE company_id = ? AND group_name IN (${stockPh}) AND period_to <= ?`
+            ).get(cid, ...stockGroups, to)?.pt;
+            if (lastPT) {
+                closingStock += db.prepare(
+                    `SELECT SUM(closing_balance) as val FROM trial_balance
+                     WHERE company_id = ? AND group_name IN (${stockPh}) AND period_to = ?`
+                ).get(cid, ...stockGroups, lastPT)?.val || 0;
+            }
         }
     }
 
@@ -1578,6 +1591,132 @@ function generateNarrativeBullets(cur, prior, ytd, arAgeing, closingStockInsight
 
 // ── Supplementary Data Helpers for CFO Report ──
 
+/**
+ * Build supplementary Direct Income analytics from uploaded Excel files.
+ * Returns KPIs, department breakdown, doctor revenue, weekly trend — or null.
+ */
+function buildDirectIncomeSupplementary(companyIds, from, to) {
+    const periodMonths = [];
+    const startD = new Date(from + 'T00:00:00');
+    const endD = new Date(to + 'T00:00:00');
+    let cur = new Date(startD.getFullYear(), startD.getMonth(), 1);
+    while (cur <= endD) {
+        periodMonths.push(`${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, '0')}`);
+        cur.setMonth(cur.getMonth() + 1);
+    }
+    if (!periodMonths.length) return null;
+
+    const monthPh = periodMonths.map(() => '?').join(',');
+    const cPh = companyIds.map(() => '?').join(',');
+    const q = `SELECT row_data FROM excel_data WHERE category = 'direct_income' AND period_month IN (${monthPh}) AND (company_id IN (${cPh}) OR company_id IS NULL)`;
+    const rawRows = db.prepare(q).all(...periodMonths, ...companyIds);
+    if (!rawRows.length) return null;
+
+    const rows = rawRows.map(r => JSON.parse(r.row_data));
+    const num = (v) => {
+        if (v === null || v === undefined || v === '') return 0;
+        if (typeof v === 'object' && v.formula) return Number(v.result) || 0;
+        return Number(v) || 0;
+    };
+
+    // Order-level rows (have Bill Date)
+    const orderRows = rows.filter(r => {
+        const bd = r['Bill Date'];
+        return bd && bd !== '' && typeof bd !== 'object';
+    });
+
+    // KPIs
+    let totalBilled = 0, totalCollections = 0, totalRefunds = 0, totalReturns = 0;
+    const patientNames = new Set();
+    for (const r of orderRows) {
+        totalBilled += num(r['Billed']);
+        totalCollections += num(r['Paid']);
+        const refund = num(r['Refund']);
+        totalRefunds += refund;
+        if (refund > 0) totalReturns++;
+        const name = (r['Name'] || '').toString().trim();
+        if (name) patientNames.add(name.toLowerCase());
+    }
+    const totalOrders = orderRows.length;
+    const uniquePatients = patientNames.size;
+    const avgBillingValue = totalOrders ? totalBilled / totalOrders : 0;
+    const collectionRate = totalBilled ? (totalCollections / totalBilled) * 100 : 0;
+
+    // Department-wise
+    const deptMap = {};
+    for (const r of rows) {
+        const dept = (r['Dept.'] || r['Dept'] || '').toString().trim();
+        if (!dept) continue;
+        const price = num(r['Item Price']);
+        if (!deptMap[dept]) deptMap[dept] = { total: 0, count: 0 };
+        deptMap[dept].total += price;
+        deptMap[dept].count++;
+    }
+    const departments = Object.entries(deptMap)
+        .map(([name, d]) => ({ name, total: d.total, count: d.count }))
+        .sort((a, b) => b.total - a.total).slice(0, 15);
+
+    // Weekly Billing Trend
+    function parseDate(val) {
+        if (!val) return null;
+        if (val instanceof Date) return val;
+        const s = String(val).trim();
+        const dmyMatch = s.match(/^(\d{1,2})[-\/](\d{1,2})[-\/](\d{4})$/);
+        if (dmyMatch) return new Date(Number(dmyMatch[3]), Number(dmyMatch[2]) - 1, Number(dmyMatch[1]));
+        const isoMatch = s.match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})/);
+        if (isoMatch) return new Date(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3]));
+        const d = new Date(s);
+        return isNaN(d.getTime()) ? null : d;
+    }
+    const weekMap = {};
+    for (const r of orderRows) {
+        const d = parseDate(r['Bill Date']);
+        if (!d) continue;
+        const day = d.getDay();
+        const diff = d.getDate() - day + (day === 0 ? -6 : 1);
+        const weekStart = new Date(d);
+        weekStart.setDate(diff);
+        const wsKey = weekStart.toISOString().slice(0, 10);
+        const wsDay = String(weekStart.getDate()).padStart(2, '0');
+        const wsMonth = weekStart.toLocaleString('en-IN', { month: 'short' });
+        const label = `${wsDay} ${wsMonth}`;
+        if (!weekMap[wsKey]) weekMap[wsKey] = { label, weekStart: wsKey, billed: 0, collected: 0 };
+        weekMap[wsKey].billed += num(r['Billed']);
+        weekMap[wsKey].collected += num(r['Paid']);
+    }
+    const weeklyTrend = Object.values(weekMap).sort((a, b) => a.weekStart.localeCompare(b.weekStart));
+
+    // Doctor-wise Revenue
+    const docMap = {};
+    for (const r of rows) {
+        const doc = (r['Billed Doctor'] || '').toString().trim();
+        if (!doc) continue;
+        const price = num(r['Item Price']);
+        if (!docMap[doc]) docMap[doc] = { total: 0, count: 0 };
+        docMap[doc].total += price;
+        docMap[doc].count++;
+    }
+    const doctors = Object.entries(docMap)
+        .map(([name, d]) => ({ name, total: d.total, itemCount: d.count }))
+        .sort((a, b) => b.total - a.total);
+
+    return {
+        kpis: {
+            totalBilled: Math.round(totalBilled),
+            totalCollections: Math.round(totalCollections),
+            collectionRate: Math.round(collectionRate * 10) / 10,
+            totalOrders,
+            uniquePatients,
+            avgBillingValue: Math.round(avgBillingValue),
+            totalReturns,
+            totalRefunds: Math.round(totalRefunds),
+        },
+        departments,
+        weeklyTrend,
+        doctors,
+    };
+}
+
 function buildPharmaInsightsData(companyIds, from, to) {
     const periodMonths = [];
     const startD = new Date(from + 'T00:00:00');
@@ -1914,16 +2053,44 @@ function buildCFOInsightsData(req, ids, from, to) {
 
     // Columnar P&L (geographic)
     const plStatement = buildPLStatement(req, ids, from, to);
+    const isConsolidated = plStatement.columnar && plStatement.columns.length > 2;
 
     // Revenue Concentration (Top 5, YTD)
     const lgMap = buildLedgerGroupMap(ids);
-    const { directCredit, indirectDebit } = buildPLGroupSets(ids);
+    const { directCredit, directDebit, indirectDebit } = buildPLGroupSets(ids);
     const tbLedgers = getLedgerFlowsTB(ids, from, to);
-    const topRevenue = getTopLedgers(tbLedgers, lgMap, directCredit, 5, false);
-    const totalRev = ytdKPI.revenue || 1;
-    const revenueConcentration = topRevenue.map(r => ({
+    // FIX: Use Sales groups only (not all directCredit) and guard against zero revenue
+    const salesGroupSet = new Set(getGroupTree(ids, 'Sales Accounts'));
+    const topRevenue = getTopLedgers(tbLedgers, lgMap, salesGroupSet, 5, false);
+    const totalRevForConc = Math.abs(ytdKPI.revenue) || 0;
+    const revenueConcentration = totalRevForConc === 0 ? [] : topRevenue.map(r => ({
         name: r.ledger_name, amount: r.total,
-        pct: (r.total / totalRev * 100).toFixed(1)
+        pct: Math.min(100, (r.total / totalRevForConc * 100)).toFixed(1)
+    }));
+
+    // Direct Income Breakdown (directCredit minus Sales groups — salesGroupSet already computed above)
+    const directIncOnly = new Set(directCredit);
+    salesGroupSet.forEach(g => directIncOnly.delete(g));
+    const directIncByLedger = getTopLedgers(tbLedgers, lgMap, directIncOnly, 10, false);
+    const totalDirectInc = directIncByLedger.reduce((s, r) => s + r.total, 0) || 1;
+    const directIncomeBreakdown = directIncByLedger.map(r => ({
+        name: r.ledger_name, amount: r.total,
+        pct: (r.total / totalDirectInc * 100).toFixed(1)
+    }));
+
+    // Expense Breakdown by Group (for CFO report)
+    const directExpByGroup = getTotalsByGroup(tbLedgers, lgMap, directDebit, true);
+    const totalDirectExp = directExpByGroup.reduce((s, r) => s + r.total, 0) || 1;
+    const directExpenseBreakdown = directExpByGroup.slice(0, 10).map(r => ({
+        name: r.category, amount: r.total,
+        pct: (r.total / totalDirectExp * 100).toFixed(1)
+    }));
+
+    const indirectExpByGroup = getTotalsByGroup(tbLedgers, lgMap, indirectDebit, true);
+    const totalIndirectExp = indirectExpByGroup.reduce((s, r) => s + r.total, 0) || 1;
+    const indirectExpenseBreakdown = indirectExpByGroup.slice(0, 10).map(r => ({
+        name: r.category, amount: r.total,
+        pct: (r.total / totalIndirectExp * 100).toFixed(1)
     }));
 
     // OpEx Trends (last 6 months × top 3 indirect expense groups)
@@ -2021,6 +2188,7 @@ function buildCFOInsightsData(req, ids, from, to) {
     // ── Supplementary Data (from uploaded Excel files) ──
     let pharmaInsights = null;
     let closingStockInsights = null;
+    let directIncomeSupp = null;
 
     try {
         pharmaInsights = buildPharmaInsightsData(ids, from, to);
@@ -2029,6 +2197,10 @@ function buildCFOInsightsData(req, ids, from, to) {
     try {
         closingStockInsights = buildClosingStockInsightsData(ids, from, to);
     } catch (e) { /* no stock data — skip */ }
+
+    try {
+        directIncomeSupp = buildDirectIncomeSupplementary(ids, from, to);
+    } catch (e) { /* no direct income supplementary data — skip */ }
 
     // ── Action Items ──
     const actionItems = buildCFOActionItems(arAgeing, closingStockInsights, pharmaInsights);
@@ -2041,10 +2213,15 @@ function buildCFOInsightsData(req, ids, from, to) {
         filterLabel: buildFilterLabel(req.query),
         period: { from, to },
         generatedAt: new Date().toISOString(),
+        isConsolidated,
         narrative,
         plComparison,
         plStatement,
         revenueConcentration,
+        directIncomeBreakdown,
+        directIncomeSupp,
+        directExpenseBreakdown,
+        indirectExpenseBreakdown,
         opexTrend,
         trendData,
         cashPosition,
