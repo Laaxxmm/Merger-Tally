@@ -5218,6 +5218,128 @@ try {
     }
 } catch (e) { console.error('Migration error:', e.message); }
 
+// ===== CLOUD PUBLISH =====
+// Streams local SQLite data to the cloud PostgreSQL instance
+app.post('/api/cloud/publish', async (req, res) => {
+    const { cloudUrl, apiKey, companyIds } = req.body;
+    if (!cloudUrl || !apiKey || !companyIds || !companyIds.length) {
+        return res.status(400).json({ error: 'cloudUrl, apiKey, and companyIds are required' });
+    }
+
+    // Stream progress updates via newline-delimited JSON
+    res.setHeader('Content-Type', 'application/x-ndjson');
+    res.setHeader('Transfer-Encoding', 'chunked');
+
+    function send(obj) { res.write(JSON.stringify(obj) + '\n'); }
+
+    const TABLES_TO_PUSH = [
+        'companies', 'account_groups', 'ledgers', 'trial_balance', 'profit_loss',
+        'balance_sheet', 'vouchers', 'stock_summary', 'stock_item_ledger',
+        'bills_outstanding', 'cost_centres', 'cost_allocations', 'gst_entries',
+        'payroll_entries', 'company_groups', 'company_group_members',
+        'allocation_rules', 'writeoff_rules', 'budgets', 'forecast_items',
+        'forecast_values', 'forecast_item_details', 'client_users',
+        'client_company_access', 'app_settings'
+    ];
+
+    // Tables that have company_id column
+    const COMPANY_SCOPED = new Set([
+        'account_groups', 'ledgers', 'trial_balance', 'profit_loss', 'balance_sheet',
+        'vouchers', 'stock_summary', 'stock_item_ledger', 'bills_outstanding',
+        'cost_centres', 'cost_allocations', 'gst_entries', 'payroll_entries'
+    ]);
+
+    try {
+        // Step 1: Start push session
+        send({ progress: 0, message: 'Starting push session...' });
+
+        const startRes = await fetch(`${cloudUrl}/api/push/start`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-API-Key': apiKey },
+            body: JSON.stringify({ companies: companyIds, admin_user: 'local-app' })
+        });
+        if (!startRes.ok) {
+            const err = await startRes.json().catch(() => ({}));
+            send({ error: err.error || `Push start failed (${startRes.status})` });
+            return res.end();
+        }
+        const { pushId } = await startRes.json();
+        send({ progress: 5, message: `Push session #${pushId} started` });
+
+        // Step 2: Push each table
+        const totalTables = TABLES_TO_PUSH.length;
+        for (let i = 0; i < totalTables; i++) {
+            const table = TABLES_TO_PUSH[i];
+            const pct = Math.round(5 + (i / totalTables) * 90);
+            send({ progress: pct, message: `Pushing ${table}...` });
+
+            let rows;
+            try {
+                if (COMPANY_SCOPED.has(table)) {
+                    const ph = companyIds.map(() => '?').join(',');
+                    rows = db.prepare(`SELECT * FROM ${table} WHERE company_id IN (${ph})`).all(...companyIds);
+                } else if (table === 'companies') {
+                    const ph = companyIds.map(() => '?').join(',');
+                    rows = db.prepare(`SELECT * FROM companies WHERE id IN (${ph})`).all(...companyIds);
+                } else if (table === 'company_group_members') {
+                    const ph = companyIds.map(() => '?').join(',');
+                    rows = db.prepare(`SELECT * FROM company_group_members WHERE company_id IN (${ph})`).all(...companyIds);
+                } else if (table === 'client_company_access') {
+                    const ph = companyIds.map(() => '?').join(',');
+                    rows = db.prepare(`SELECT * FROM client_company_access WHERE company_id IN (${ph})`).all(...companyIds);
+                } else {
+                    rows = db.prepare(`SELECT * FROM ${table}`).all();
+                }
+            } catch (e) {
+                send({ progress: pct, message: `Skipping ${table} (${e.message})` });
+                continue;
+            }
+
+            if (!rows || !rows.length) {
+                send({ progress: pct, message: `${table}: 0 rows (skipped)` });
+                continue;
+            }
+
+            // Push in chunks of 500
+            const CHUNK = 500;
+            for (let c = 0; c < rows.length; c += CHUNK) {
+                const chunk = rows.slice(c, c + CHUNK);
+                // Remove local 'id' column (cloud will auto-generate)
+                const cleaned = chunk.map(r => {
+                    const { id, ...rest } = r;
+                    return rest;
+                });
+
+                const tableRes = await fetch(`${cloudUrl}/api/push/${pushId}/table`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'X-API-Key': apiKey },
+                    body: JSON.stringify({
+                        table,
+                        rows: cleaned,
+                        clear_existing: c === 0,
+                        company_ids: COMPANY_SCOPED.has(table) ? companyIds : undefined
+                    })
+                });
+                if (!tableRes.ok) {
+                    const err = await tableRes.json().catch(() => ({}));
+                    send({ progress: pct, message: `Warning: ${table} chunk failed — ${err.error || tableRes.status}` });
+                }
+            }
+            send({ progress: pct, message: `${table}: ${rows.length} rows pushed` });
+        }
+
+        // Step 3: Complete push
+        await fetch(`${cloudUrl}/api/push/${pushId}/complete`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-API-Key': apiKey }
+        });
+        send({ progress: 100, complete: true, message: `Published ${companyIds.length} companies to cloud successfully!` });
+    } catch (err) {
+        send({ error: err.message });
+    }
+    res.end();
+});
+
 // ===== START SERVER =====
 const PORT = parseInt(getSetting('dashboard_port') || process.env.PORT || '3456');
 app.listen(PORT, () => {

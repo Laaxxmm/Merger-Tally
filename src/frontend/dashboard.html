@@ -906,6 +906,11 @@
                             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#7c3aed" stroke-width="1.8"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2h11"/></svg> CFO Review</button>
                     </div>
                 </div>
+                <div class="sidebar-item" id="publishCloudBtn" onclick="openPublishCloudModal()" style="padding: 8px 16px; cursor: pointer;">
+                    <span class="nav-icon-wrap"><svg viewBox="0 0 24 24" fill="none"><path d="M18 10h-1.26A8 8 0 109 20h9a5 5 0 000-10z" stroke="currentColor" stroke-width="1.5"/><polyline points="16 16 12 12 8 16" stroke="currentColor" stroke-width="1.5"/><line x1="12" y1="12" x2="12" y2="21" stroke="currentColor" stroke-width="1.5"/></svg></span>
+                    <span class="nav-label">Publish to Cloud</span>
+                    <span class="nav-tooltip">Publish to Cloud</span>
+                </div>
                 <div class="sidebar-item" id="tallySettingsBtn" onclick="showSetup('sync')">
                     <span class="nav-icon-wrap"><svg viewBox="0 0 24 24" fill="none"><path d="M12 15a3 3 0 100-6 3 3 0 000 6z"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06A1.65 1.65 0 004.68 15a1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06A1.65 1.65 0 009 4.68a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06A1.65 1.65 0 0019.4 9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg></span>
                     <span class="nav-label">Tally Settings</span>
@@ -8089,6 +8094,124 @@
                     window.location.href = '/client/login';
                 };
                 headerRight.appendChild(logoutBtn);
+            }
+        }
+
+        // ===== PUBLISH TO CLOUD =====
+        function openPublishCloudModal() {
+            // Check cloud settings
+            const cloudUrl = localStorage.getItem('tv_cloud_url') || '';
+            const cloudKey = localStorage.getItem('tv_cloud_api_key') || '';
+
+            let companiesHtml = '';
+            if (_allCompanies && _allCompanies.length) {
+                companiesHtml = _allCompanies.map(c => `
+                    <label class="flex items-center gap-2 py-1.5 px-2 rounded hover:bg-gray-50 cursor-pointer" style="color: var(--text-primary);">
+                        <input type="checkbox" class="cloud-push-cb" value="${c.id}" checked style="accent-color: var(--accent);"> ${c.name}
+                    </label>`).join('');
+            }
+
+            const modal = document.createElement('div');
+            modal.id = 'cloudPublishModal';
+            modal.style.cssText = 'position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;background:var(--bg-overlay);';
+            modal.innerHTML = `
+                <div style="background:var(--bg-surface);border-radius:var(--radius-lg);padding:28px;width:480px;max-height:80vh;overflow-y:auto;box-shadow:var(--shadow-lg);border:1px solid var(--border-main);">
+                    <div class="flex items-center justify-between mb-4">
+                        <h3 style="font-size:16px;font-weight:700;color:var(--text-primary);">Publish to Cloud</h3>
+                        <button onclick="document.getElementById('cloudPublishModal').remove()" style="color:var(--text-tertiary);font-size:20px;cursor:pointer;border:none;background:none;">&times;</button>
+                    </div>
+                    <div class="mb-4">
+                        <label style="font-size:12px;font-weight:600;color:var(--text-secondary);display:block;margin-bottom:4px;">Cloud URL</label>
+                        <input type="text" id="cloudUrlInput" value="${cloudUrl}" placeholder="https://your-app.railway.app" style="width:100%;padding:8px 12px;border:1px solid var(--border-input);border-radius:var(--radius-sm);font-size:13px;background:var(--bg-input);color:var(--text-primary);">
+                    </div>
+                    <div class="mb-4">
+                        <label style="font-size:12px;font-weight:600;color:var(--text-secondary);display:block;margin-bottom:4px;">API Key</label>
+                        <input type="password" id="cloudApiKeyInput" value="${cloudKey}" placeholder="tvk_..." style="width:100%;padding:8px 12px;border:1px solid var(--border-input);border-radius:var(--radius-sm);font-size:13px;background:var(--bg-input);color:var(--text-primary);">
+                    </div>
+                    <div class="mb-4">
+                        <label style="font-size:12px;font-weight:600;color:var(--text-secondary);display:block;margin-bottom:6px;">Select Companies to Push</label>
+                        <div style="max-height:200px;overflow-y:auto;border:1px solid var(--border-light);border-radius:var(--radius-sm);padding:4px;">
+                            ${companiesHtml || '<p style="padding:12px;color:var(--text-tertiary);font-size:13px;">No companies found. Sync data first.</p>'}
+                        </div>
+                    </div>
+                    <div id="cloudPushProgress" class="hidden mb-4">
+                        <div style="background:var(--bg-input);border-radius:8px;overflow:hidden;height:8px;">
+                            <div id="cloudPushBar" style="background:var(--accent);height:100%;width:0%;transition:width 0.3s;border-radius:8px;"></div>
+                        </div>
+                        <p id="cloudPushStatus" style="font-size:12px;color:var(--text-secondary);margin-top:6px;">Starting...</p>
+                    </div>
+                    <div class="flex gap-2 justify-end">
+                        <button onclick="document.getElementById('cloudPublishModal').remove()" style="padding:8px 16px;border:1px solid var(--border-main);border-radius:var(--radius-sm);font-size:13px;cursor:pointer;background:var(--bg-surface);color:var(--text-secondary);">Cancel</button>
+                        <button id="cloudPushBtn" onclick="startCloudPush()" style="padding:8px 20px;background:var(--accent);color:white;border:none;border-radius:var(--radius-sm);font-size:13px;font-weight:600;cursor:pointer;">Publish</button>
+                    </div>
+                </div>`;
+            document.body.appendChild(modal);
+        }
+
+        async function startCloudPush() {
+            const cloudUrl = document.getElementById('cloudUrlInput').value.trim().replace(/\/$/, '');
+            const apiKey = document.getElementById('cloudApiKeyInput').value.trim();
+            if (!cloudUrl || !apiKey) return alert('Cloud URL and API Key are required.');
+
+            // Save settings
+            localStorage.setItem('tv_cloud_url', cloudUrl);
+            localStorage.setItem('tv_cloud_api_key', apiKey);
+
+            const checkboxes = document.querySelectorAll('.cloud-push-cb:checked');
+            const companyIds = [...checkboxes].map(cb => parseInt(cb.value));
+            if (!companyIds.length) return alert('Select at least one company.');
+
+            const btn = document.getElementById('cloudPushBtn');
+            const progress = document.getElementById('cloudPushProgress');
+            const bar = document.getElementById('cloudPushBar');
+            const status = document.getElementById('cloudPushStatus');
+            btn.disabled = true;
+            btn.textContent = 'Publishing...';
+            progress.classList.remove('hidden');
+
+            try {
+                const res = await fetch(API + '/cloud/publish', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ cloudUrl, apiKey, companyIds })
+                });
+                const reader = res.body.getReader();
+                const decoder = new TextDecoder();
+                let buffer = '';
+
+                while (true) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    buffer += decoder.decode(value, { stream: true });
+                    const lines = buffer.split('\n');
+                    buffer = lines.pop();
+                    for (const line of lines) {
+                        if (!line.trim()) continue;
+                        try {
+                            const msg = JSON.parse(line);
+                            if (msg.progress !== undefined) {
+                                bar.style.width = msg.progress + '%';
+                                status.textContent = msg.message || `${msg.progress}%`;
+                            }
+                            if (msg.error) {
+                                status.textContent = 'Error: ' + msg.error;
+                                status.style.color = 'var(--accent-red)';
+                            }
+                            if (msg.complete) {
+                                bar.style.width = '100%';
+                                bar.style.background = 'var(--accent-green)';
+                                status.textContent = msg.message || 'Published successfully!';
+                                status.style.color = 'var(--accent-green)';
+                                btn.textContent = 'Done';
+                            }
+                        } catch {}
+                    }
+                }
+            } catch (err) {
+                status.textContent = 'Error: ' + err.message;
+                status.style.color = 'var(--accent-red)';
+                btn.disabled = false;
+                btn.textContent = 'Retry';
             }
         }
 
