@@ -5,6 +5,8 @@
 
 const express = require('express');
 const cors = require('cors');
+const session = require('express-session');
+const bcrypt = require('bcryptjs');
 const path = require('path');
 const fs = require('fs');
 const multer = require('multer');
@@ -14,13 +16,77 @@ const { TallyConnector } = require('./tally-connector');
 const { DataExtractor } = require('./extractors/data-extractor');
 
 const app = express();
-app.use(cors());
+app.use(cors({ origin: true, credentials: true }));
 app.use(express.json());
+app.use(session({
+    secret: uuidv4(), // random per server start; fine for small scale
+    resave: false,
+    saveUninitialized: false,
+    cookie: { httpOnly: true, sameSite: 'lax', maxAge: 24 * 60 * 60 * 1000 } // 24h
+}));
 
-// Serve frontend
-app.use(express.static(path.join(__dirname, '..', 'frontend')));
+// ===== AUTH HELPERS =====
+function isClientSession(req) {
+    return !!(req.session && req.session.clientUser);
+}
+
+function adminOnly(req, res, next) {
+    if (isClientSession(req)) return res.status(403).json({ error: 'Admin access required' });
+    next();
+}
+
+// Serve frontend — admin view
+const FRONTEND_DIR = path.join(__dirname, '..', 'frontend');
+app.use(express.static(FRONTEND_DIR));
 app.get('/', (req, res) => {
-    res.sendFile(path.join(__dirname, '..', 'frontend', 'dashboard.html'));
+    res.sendFile(path.join(FRONTEND_DIR, 'dashboard.html'));
+});
+
+// ===== CLIENT LOGIN ROUTES =====
+app.get('/client/login', (req, res) => {
+    if (isClientSession(req)) return res.redirect('/client');
+    res.sendFile(path.join(FRONTEND_DIR, 'client-login.html'));
+});
+
+app.post('/client/login', (req, res) => {
+    const { username, password } = req.body;
+    if (!username || !password) return res.status(400).json({ error: 'Username and password required' });
+    try {
+        const user = db.prepare('SELECT * FROM client_users WHERE username = ? AND is_active = 1').get(username);
+        if (!user || !bcrypt.compareSync(password, user.password_hash)) {
+            return res.status(401).json({ error: 'Invalid credentials' });
+        }
+        const companyIds = db.prepare('SELECT company_id FROM client_company_access WHERE client_id = ?')
+            .all(user.id).map(r => r.company_id);
+        const features = JSON.parse(user.features || '{}');
+        req.session.clientUser = { id: user.id, username: user.username, displayName: user.display_name, companyIds, features };
+        res.json({ success: true, displayName: user.display_name || user.username });
+    } catch (err) {
+        res.status(500).json({ error: 'Login failed' });
+    }
+});
+
+app.all('/client/logout', (req, res) => {
+    req.session.destroy();
+    if (req.method === 'POST') return res.json({ success: true });
+    res.redirect('/client/login');
+});
+
+app.get('/client', (req, res) => {
+    if (!isClientSession(req)) return res.redirect('/client/login');
+    // Serve same dashboard.html with role injection
+    const html = fs.readFileSync(path.join(FRONTEND_DIR, 'dashboard.html'), 'utf-8');
+    const clientData = req.session.clientUser;
+    const inject = `<script>window.TV_ROLE='client';window.TV_CLIENT_COMPANIES=${JSON.stringify(clientData.companyIds)};window.TV_CLIENT_NAME=${JSON.stringify(clientData.displayName || clientData.username)};window.TV_CLIENT_FEATURES=${JSON.stringify(clientData.features || {})};</script>`;
+    res.send(html.replace('<!-- TV_ROLE_INJECT -->', inject));
+});
+
+// Block all write API calls from client sessions
+app.use('/api', (req, res, next) => {
+    if (req.method !== 'GET' && isClientSession(req)) {
+        return res.status(403).json({ error: 'Read-only access' });
+    }
+    next();
 });
 
 // Initialize database
@@ -68,10 +134,15 @@ function idPh(ids) { return ids.map(() => '?').join(','); }
 /**
  * Resolve company IDs from geographic filters.
  * Any omitted/empty filter is treated as "All" for that dimension.
+ * Optional allowedIds: pre-filter to intersect with (used for group+geo intersection).
  */
-function resolveCompanyIds(state, city, location, type) {
+function resolveCompanyIds(state, city, location, type, allowedIds = null) {
     let q = 'SELECT id FROM companies WHERE is_active = 1';
     const params = [];
+    if (allowedIds?.length) {
+        q += ` AND id IN (${allowedIds.map(() => '?').join(',')})`;
+        params.push(...allowedIds);
+    }
     if (state)    { q += ' AND state = ?';       params.push(state); }
     if (city)     { q += ' AND city = ?';        params.push(city); }
     if (location) { q += ' AND location = ?';    params.push(location); }
@@ -80,19 +151,53 @@ function resolveCompanyIds(state, city, location, type) {
 }
 
 /**
+ * Resolve active company IDs belonging to a group.
+ * Returns array of IDs or null if group doesn't exist / has no active members.
+ */
+function resolveGroupMemberIds(groupId) {
+    const rows = db.prepare(
+        `SELECT cgm.company_id FROM company_group_members cgm
+         JOIN companies c ON c.id = cgm.company_id
+         WHERE cgm.group_id = ? AND c.is_active = 1`
+    ).all(groupId);
+    return rows.length ? rows.map(r => r.company_id) : null;
+}
+
+/**
  * Extract array of company IDs from a request.
- * Priority: companyIds (CSV) > companyId (single) > geographic filters
+ * Priority: groupId (+ optional geo intersection) > companyIds (CSV) > companyId > geographic filters
  * Returns null if no usable filter found.
  */
 function resolveIds(req) {
-    const { companyId, companyIds, state, city, location, type } = req.query;
-    if (companyIds) return companyIds.split(',').map(Number).filter(Boolean);
-    if (companyId)  return [Number(companyId)];
-    if (state !== undefined || city !== undefined || location !== undefined || type !== undefined) {
-        const ids = resolveCompanyIds(state || '', city || '', location || '', type || 'All');
-        return ids.length ? ids : null;
+    const { groupId, companyId, companyIds, state, city, location, type } = req.query;
+
+    let ids = null;
+    if (groupId) {
+        const groupMemberIds = resolveGroupMemberIds(Number(groupId));
+        if (!groupMemberIds) return null;
+        if (state !== undefined || city !== undefined || location !== undefined || type !== undefined) {
+            const filtered = resolveCompanyIds(state || '', city || '', location || '', type || 'All', groupMemberIds);
+            ids = filtered.length ? filtered : groupMemberIds;
+        } else {
+            ids = groupMemberIds;
+        }
+    } else if (companyIds) {
+        ids = companyIds.split(',').map(Number).filter(Boolean);
+    } else if (companyId) {
+        ids = [Number(companyId)];
+    } else if (state !== undefined || city !== undefined || location !== undefined || type !== undefined) {
+        const resolved = resolveCompanyIds(state || '', city || '', location || '', type || 'All');
+        ids = resolved.length ? resolved : null;
     }
-    return null;
+
+    // Client access control: intersect with allowed company IDs
+    if (ids && req && req.session && req.session.clientUser) {
+        const allowed = new Set(req.session.clientUser.companyIds);
+        ids = ids.filter(id => allowed.has(id));
+        if (!ids.length) return null;
+    }
+
+    return ids;
 }
 
 // ============================================================
@@ -121,6 +226,13 @@ function subtractYear(dateStr, n) {
     const [y, m, d] = dateStr.split('-');
     return `${Number(y) - n}-${m}-${d}`;
 }
+function getYTDStart(dateStr) {
+    const d = new Date(dateStr + 'T00:00:00');
+    const m = d.getMonth(); // 0-based
+    const y = m >= 3 ? d.getFullYear() : d.getFullYear() - 1; // FY starts April
+    return `${y}-04-01`;
+}
+
 function monthLabel(dateStr) {
     const d = new Date(dateStr + 'T00:00:00');
     return d.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
@@ -534,23 +646,32 @@ app.get('/api/companies', (req, res) => {
 // ===== GEOGRAPHIC FILTER DISCOVERY =====
 
 app.get('/api/filters/states', (req, res) => {
-    const rows = db.prepare("SELECT DISTINCT state FROM companies WHERE is_active = 1 AND state != '' ORDER BY state").all();
-    res.json(rows.map(r => r.state));
+    const { groupId } = req.query;
+    const groupIds = groupId ? resolveGroupMemberIds(Number(groupId)) : null;
+    let q = "SELECT DISTINCT state FROM companies WHERE is_active = 1 AND state != ''";
+    const params = [];
+    if (groupIds?.length) { q += ` AND id IN (${groupIds.map(() => '?').join(',')})`; params.push(...groupIds); }
+    q += ' ORDER BY state';
+    res.json(db.prepare(q).all(...params).map(r => r.state));
 });
 
 app.get('/api/filters/cities', (req, res) => {
-    const { state } = req.query;
+    const { state, groupId } = req.query;
+    const groupIds = groupId ? resolveGroupMemberIds(Number(groupId)) : null;
     let q = "SELECT DISTINCT city FROM companies WHERE is_active = 1 AND city != ''";
     const params = [];
+    if (groupIds?.length) { q += ` AND id IN (${groupIds.map(() => '?').join(',')})`; params.push(...groupIds); }
     if (state) { q += ' AND state = ?'; params.push(state); }
     q += ' ORDER BY city';
     res.json(db.prepare(q).all(...params).map(r => r.city));
 });
 
 app.get('/api/filters/locations', (req, res) => {
-    const { state, city } = req.query;
+    const { state, city, groupId } = req.query;
+    const groupIds = groupId ? resolveGroupMemberIds(Number(groupId)) : null;
     let q = "SELECT DISTINCT location FROM companies WHERE is_active = 1 AND location != ''";
     const params = [];
+    if (groupIds?.length) { q += ` AND id IN (${groupIds.map(() => '?').join(',')})`; params.push(...groupIds); }
     if (state) { q += ' AND state = ?'; params.push(state); }
     if (city)  { q += ' AND city = ?';  params.push(city); }
     q += ' ORDER BY location';
@@ -558,9 +679,11 @@ app.get('/api/filters/locations', (req, res) => {
 });
 
 app.get('/api/filters/types', (req, res) => {
-    const { state, city, location } = req.query;
+    const { state, city, location, groupId } = req.query;
+    const groupIds = groupId ? resolveGroupMemberIds(Number(groupId)) : null;
     let q = "SELECT DISTINCT entity_type FROM companies WHERE is_active = 1 AND entity_type != ''";
     const params = [];
+    if (groupIds?.length) { q += ` AND id IN (${groupIds.map(() => '?').join(',')})`; params.push(...groupIds); }
     if (state)    { q += ' AND state = ?';    params.push(state); }
     if (city)     { q += ' AND city = ?';     params.push(city); }
     if (location) { q += ' AND location = ?'; params.push(location); }
@@ -708,6 +831,163 @@ function computeKPIData(ids, from, to) {
     };
 }
 
+// ===== ALLOCATION-ADJUSTED KPI =====
+// Computes per-company KPIs, applies dashboard-affecting allocation rules,
+// then re-consolidates into a single KPI object.
+function applyDashboardAllocations(ids, groupId, from, to) {
+    // Check if any dashboard-affecting rules exist for this group
+    let dashRules;
+    try {
+        dashRules = db.prepare(
+            'SELECT * FROM allocation_rules WHERE group_id = ? AND is_active = 1 AND affects_dashboard = 1 ORDER BY sort_order'
+        ).all(groupId);
+    } catch (e) { return null; } // column may not exist yet
+
+    if (!dashRules || !dashRules.length) return null;
+
+    // Compute per-company KPIs
+    const units = ids.map(cid => {
+        const kpi = computeKPIData([cid], from, to);
+        return { companyId: cid, ...kpi };
+    });
+
+    // Apply each dashboard-affecting rule (effective period + amount handled inside)
+    for (const rule of dashRules) {
+        const config = JSON.parse(rule.config || '{}');
+        applyAllocationRule(units, rule.rule_type, config, from, to);
+    }
+
+    // Allocations only affect indirectExpenses/indirectIncome — GP is unchanged
+    units.forEach(u => {
+        u.netProfit = (u.grossProfit || 0) + (u.indirectIncome || 0) - (u.indirectExpenses || 0);
+    });
+
+    // Consolidate
+    const sum = (key) => units.reduce((s, u) => s + (u[key] || 0), 0);
+    return {
+        revenue: sum('revenue'),
+        directIncome: sum('directIncome'),
+        purchase: sum('purchase'),
+        directExpenses: sum('directExpenses'),
+        indirectExpenses: sum('indirectExpenses'),
+        indirectIncome: sum('indirectIncome'),
+        openingStock: sum('openingStock'),
+        closingStock: sum('closingStock'),
+        grossProfit: sum('grossProfit'),
+        netProfit: sum('netProfit'),
+        receivables: sum('receivables'),
+        payables: sum('payables'),
+        cashBankBalance: sum('cashBankBalance'),
+        loans: sum('loans'),
+        period: units[0]?.period,
+        _allocationsApplied: true,
+    };
+}
+
+// Helper: get active dashboard-affecting allocation rules for a group
+function getDashboardAllocRules(groupId) {
+    try {
+        const rules = db.prepare(
+            'SELECT * FROM allocation_rules WHERE group_id = ? AND is_active = 1 AND affects_dashboard = 1 ORDER BY sort_order'
+        ).all(groupId);
+        return (rules && rules.length) ? rules : null;
+    } catch (e) { return null; }
+}
+
+// Helper: get active dashboard-affecting writeoff rules for a group
+function getDashboardWriteoffRules(groupId) {
+    try {
+        const rules = db.prepare(
+            'SELECT * FROM writeoff_rules WHERE group_id = ? AND is_active = 1 AND affects_dashboard = 1 ORDER BY sort_order'
+        ).all(groupId);
+        return (rules && rules.length) ? rules : null;
+    } catch (e) { return null; }
+}
+
+// Resolve the effective writeoff amount for a rule + company + date range
+function resolveWriteoffAmount(rule, companyId, ledgerNames, from, to) {
+    const config = JSON.parse(rule.config || '{}');
+    const mode = config.amount_mode || 'full';
+
+    if (mode === 'fixed') {
+        let amt, freq, effectiveConfig;
+
+        // Per-company overrides
+        if (config.company_overrides) {
+            const ov = config.company_overrides[String(companyId)];
+            if (!ov) return 0; // Company not in overrides
+            amt = Number(ov.amount) || 0;
+            freq = config.fixed_freq || 'total';
+            effectiveConfig = { effective_from: ov.effective_from || '', effective_to: ov.effective_to || '' };
+        } else {
+            // Uniform / legacy
+            amt = Number(config.fixed_amount) || 0;
+            freq = config.fixed_freq || 'total';
+            effectiveConfig = config;
+        }
+
+        // Check effective period overlap
+        if (effectiveConfig.effective_from || effectiveConfig.effective_to) {
+            const overlap = getEffectiveOverlap(effectiveConfig, from, to);
+            if (!overlap.overlaps) return 0;
+            return freq === 'per_month' ? amt * overlap.monthCount : amt;
+        }
+
+        // No effective period constraint
+        if (freq === 'per_month') {
+            const d1 = new Date(from), d2 = new Date(to);
+            const months = (d2.getFullYear() - d1.getFullYear()) * 12 + (d2.getMonth() - d1.getMonth()) + 1;
+            return amt * months;
+        }
+        return amt;
+    }
+
+    // Check effective period for non-fixed modes
+    if (config.effective_from || config.effective_to) {
+        const overlap = getEffectiveOverlap(config, from, to);
+        if (!overlap.overlaps) return 0;
+    }
+
+    // For 'full' and 'percentage' modes, get the ledger balance first
+    const ledgerAmt = Math.abs(getLedgerAmountMulti(companyId, ledgerNames, from, to));
+
+    if (mode === 'percentage') {
+        const pct = (Number(config.percentage) || 0) / 100;
+        return ledgerAmt * pct;
+    }
+
+    // mode === 'full'
+    return ledgerAmt;
+}
+
+// Apply writeoff rules to per-company KPI units
+function applyWriteoffRulesToUnits(units, rules, from, to) {
+    for (const rule of rules) {
+        const ledgerNames = JSON.parse(rule.ledger_names || '[]');
+        if (!ledgerNames.length) continue;
+        const companyIds = JSON.parse(rule.company_ids || '[]');
+        // Backward compat: old single company_id
+        const targetIds = companyIds.length ? companyIds : (rule.company_id ? [rule.company_id] : []);
+
+        for (const cid of targetIds) {
+            const unit = units.find(u => u.companyId === cid);
+            if (!unit) continue;
+
+            const amt = resolveWriteoffAmount(rule, cid, ledgerNames, from, to);
+
+            if (rule.rule_type === 'expense_addback') {
+                unit.indirectExpenses = (unit.indirectExpenses || 0) - amt;
+            } else if (rule.rule_type === 'income_deduction') {
+                unit.indirectIncome = (unit.indirectIncome || 0) - amt;
+            }
+        }
+    }
+    // Recompute NP
+    units.forEach(u => {
+        u.netProfit = (u.grossProfit || 0) + (u.indirectIncome || 0) - (u.indirectExpenses || 0);
+    });
+}
+
 // ===== KPI SUMMARY (Dynamic TB - Optimized) =====
 app.get('/api/dashboard/kpi', (req, res) => {
     const ids = resolveIds(req);
@@ -716,8 +996,54 @@ app.get('/api/dashboard/kpi', (req, res) => {
     const from = req.query.fromDate || '2024-04-01';
     const to   = req.query.toDate   || '2025-03-31';
 
-    res.json(computeKPIData(ids, from, to));
+    const kpi = computeKPIData(ids, from, to);
+
+    // Apply dashboard-affecting allocation rules if a group is selected
+    const groupId = Number(req.query.groupId);
+    if (groupId && ids.length > 1) {
+        const adjusted = applyDashboardAllocations(ids, groupId, from, to);
+        if (adjusted) Object.assign(kpi, adjusted);
+    }
+
+    // Apply dashboard-affecting writeoff rules if a group is selected
+    if (groupId) {
+        const woRules = getDashboardWriteoffRules(groupId);
+        if (woRules) {
+            const units = ids.map(cid => {
+                const k = computeKPIData([cid], from, to);
+                return { companyId: cid, ...k };
+            });
+            // Apply allocations first if they exist (to get the same base as KPI)
+            if (groupId && ids.length > 1) {
+                const allocRules = getDashboardAllocRules(groupId);
+                if (allocRules) applyAllocRulesToUnits(units, allocRules, from, to);
+            }
+            applyWriteoffRulesToUnits(units, woRules, from, to);
+            const sum = (key) => units.reduce((s, u) => s + (u[key] || 0), 0);
+            Object.assign(kpi, {
+                indirectExpenses: sum('indirectExpenses'),
+                indirectIncome: sum('indirectIncome'),
+                netProfit: sum('netProfit'),
+                _writeoffsApplied: true,
+            });
+        }
+    }
+
+    res.json(kpi);
 });
+
+// ===== Helper: apply allocations to a set of per-company units =====
+function applyAllocRulesToUnits(units, rules, from, to) {
+    for (const rule of rules) {
+        const config = JSON.parse(rule.config || '{}');
+        applyAllocationRule(units, rule.rule_type, config, from, to);
+    }
+    // Allocations only affect indirectExpenses/indirectIncome — GP is unchanged
+    // Only recompute NP from the (unchanged) GP + adjusted indirect items
+    units.forEach(u => {
+        u.netProfit = (u.grossProfit || 0) + (u.indirectIncome || 0) - (u.indirectExpenses || 0);
+    });
+}
 
 // ===== MONTHLY TREND (Optimized — uses shared computation) =====
 app.get('/api/dashboard/monthly-trend', (req, res) => {
@@ -727,7 +1053,47 @@ app.get('/api/dashboard/monthly-trend', (req, res) => {
     const from = req.query.fromDate || '2024-04-01';
     const to   = req.query.toDate   || '2025-03-31';
 
-    res.json(computeMonthlyTrendData(ids, from, to));
+    const trend = computeMonthlyTrendData(ids, from, to);
+
+    // Apply dashboard-affecting allocation rules per month
+    const groupId = Number(req.query.groupId);
+    if (groupId && ids.length > 1) {
+        const rules = getDashboardAllocRules(groupId);
+        if (rules) {
+            for (const monthData of trend) {
+                const mFrom = monthData.month;
+                // Compute end of month (use local date parts to avoid UTC timezone shift)
+                const d = new Date(mFrom + 'T00:00:00');
+                const eom = new Date(d.getFullYear(), d.getMonth() + 1, 0);
+                const mTo = `${eom.getFullYear()}-${String(eom.getMonth() + 1).padStart(2, '0')}-${String(eom.getDate()).padStart(2, '0')}`;
+
+                // Build per-company KPIs for this single month
+                const units = ids.map(cid => {
+                    const kpi = computeKPIData([cid], mFrom, mTo);
+                    return { companyId: cid, ...kpi };
+                });
+
+                // Snapshot pre-allocation totals
+                const sumPre = (key) => units.reduce((s, u) => s + (u[key] || 0), 0);
+                const preIndExp = sumPre('indirectExpenses');
+                const preIndInc = sumPre('indirectIncome');
+
+                applyAllocRulesToUnits(units, rules, mFrom, mTo);
+
+                // Compute delta from allocations and apply to original trend data
+                const postIndExp = sumPre('indirectExpenses');
+                const postIndInc = sumPre('indirectIncome');
+                const deltaExp = postIndExp - preIndExp;
+                const deltaInc = postIndInc - preIndInc;
+
+                monthData.indirectExpenses += deltaExp;
+                monthData.indirectIncome += deltaInc;
+                monthData.netProfit = monthData.grossProfit + monthData.indirectIncome - monthData.indirectExpenses;
+            }
+        }
+    }
+
+    res.json(trend);
 });
 
 // ===== TOP 10 EXPENSES (TB-based for full company coverage) =====
@@ -773,7 +1139,45 @@ app.get('/api/dashboard/top-indirect-expenses', (req, res) => {
     const tbLedgers = getLedgerFlowsTB(ids, from, to);
     const { indirectDebit } = buildPLGroupSets(ids);
 
-    res.json(getTotalsByGroup(tbLedgers, lgMap, indirectDebit, true).slice(0, 10));
+    const results = getTotalsByGroup(tbLedgers, lgMap, indirectDebit, true);
+
+    // Inject allocation synthetic entries
+    const groupId = Number(req.query.groupId);
+    if (groupId && ids.length > 1) {
+        const rules = getDashboardAllocRules(groupId);
+        if (rules) {
+            // Compute per-company for allocation calculations
+            const units = ids.map(cid => {
+                const kpi = computeKPIData([cid], from, to);
+                return { companyId: cid, ...kpi };
+            });
+            for (const rule of rules) {
+                const config = JSON.parse(rule.config || '{}');
+                if (rule.rule_type === 'percent_income') {
+                    const pct = (Number(config.percentage) || 0) / 100;
+                    const sourceIds = config.source_company_ids || [];
+                    let totalCharge = 0;
+                    for (const sid of sourceIds) {
+                        const src = units.find(u => u.companyId === sid);
+                        if (src) totalCharge += (src.directIncome || src.revenue || 0) * pct;
+                    }
+                    // Net effect on consolidated indirect expenses = 0 (charge at source, but income at target)
+                    // But show the gross charge as a line item since it redistributes
+                    if (totalCharge > 0) {
+                        results.push({ category: config.expense_label || 'HO Charges', total: totalCharge, _allocation: true });
+                    }
+                } else if (rule.rule_type === 'fixed') {
+                    // Fixed transfers are zero-sum at consolidated level, but show for visibility
+                    const overlap = getEffectiveOverlap(config, from, to);
+                    if (overlap.overlaps) {
+                        results.push({ category: `Alloc: ${rule.rule_name}`, total: 0, _allocation: true, _note: 'Internal transfer (net zero)' });
+                    }
+                }
+            }
+        }
+    }
+
+    res.json(results.sort((a, b) => b.total - a.total).slice(0, 10));
 });
 
 // ===== TOP 10 REVENUE (TB-based, includes Sales + Direct Income) =====
@@ -787,7 +1191,41 @@ app.get('/api/dashboard/top-revenue', (req, res) => {
     const tbLedgers = getLedgerFlowsTB(ids, from, to);
     const { directCredit } = buildPLGroupSets(ids);
 
-    res.json(getTopLedgers(tbLedgers, lgMap, directCredit, 10, false));
+    const results = getTopLedgers(tbLedgers, lgMap, directCredit, 10, false);
+
+    // Inject allocation income entries (e.g., Franchise Income from percent_income rules)
+    const groupId = Number(req.query.groupId);
+    if (groupId && ids.length > 1) {
+        const rules = getDashboardAllocRules(groupId);
+        if (rules) {
+            const units = ids.map(cid => {
+                const kpi = computeKPIData([cid], from, to);
+                return { companyId: cid, ...kpi };
+            });
+            for (const rule of rules) {
+                const config = JSON.parse(rule.config || '{}');
+                if (rule.rule_type === 'percent_income') {
+                    const pct = (Number(config.percentage) || 0) / 100;
+                    const sourceIds = config.source_company_ids || [];
+                    let totalIncome = 0;
+                    for (const sid of sourceIds) {
+                        const src = units.find(u => u.companyId === sid);
+                        if (src) totalIncome += (src.directIncome || src.revenue || 0) * pct;
+                    }
+                    if (totalIncome > 0) {
+                        results.push({
+                            ledger_name: config.income_label || 'Franchise Income',
+                            group_name: 'Indirect Income (Allocation)',
+                            total: totalIncome,
+                            _allocation: true
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    res.json(results.sort((a, b) => b.total - a.total).slice(0, 10));
 });
 
 // ===== EXPENSE CATEGORIES (TB-based) =====
@@ -1159,6 +1597,424 @@ app.get('/api/dashboard/trial-balance', (req, res) => {
     res.json(rows);
 });
 
+// ===== COMPANY GROUPS =====
+
+app.get('/api/company-groups', (req, res) => {
+    const groups = db.prepare(
+        'SELECT id, name, description, created_at FROM company_groups ORDER BY name'
+    ).all();
+    const members = db.prepare(
+        `SELECT cgm.group_id, cgm.company_id, c.name AS company_name,
+                c.state, c.city, c.location, c.entity_type
+         FROM company_group_members cgm
+         JOIN companies c ON c.id = cgm.company_id
+         WHERE c.is_active = 1`
+    ).all();
+    const memberMap = {};
+    for (const m of members) {
+        if (!memberMap[m.group_id]) memberMap[m.group_id] = [];
+        memberMap[m.group_id].push({
+            id: m.company_id, name: m.company_name,
+            state: m.state || '', city: m.city || '',
+            location: m.location || '', entity_type: m.entity_type || ''
+        });
+    }
+    res.json(groups.map(g => ({ ...g, companies: memberMap[g.id] || [] })));
+});
+
+app.post('/api/company-groups', (req, res) => {
+    const { name, description, companyIds } = req.body;
+    if (!name || !name.trim()) return res.status(400).json({ error: 'name is required' });
+    if (!Array.isArray(companyIds) || companyIds.length === 0)
+        return res.status(400).json({ error: 'companyIds array is required and must be non-empty' });
+    if (db.prepare('SELECT id FROM company_groups WHERE name = ?').get(name.trim()))
+        return res.status(409).json({ error: `A group named "${name.trim()}" already exists` });
+
+    try {
+        const groupId = db.transaction(() => {
+            const info = db.prepare('INSERT INTO company_groups (name, description) VALUES (?, ?)').run(name.trim(), description || '');
+            const ins = db.prepare('INSERT OR IGNORE INTO company_group_members (group_id, company_id) VALUES (?, ?)');
+            for (const cid of companyIds) ins.run(info.lastInsertRowid, cid);
+            return info.lastInsertRowid;
+        })();
+        res.status(201).json({ id: groupId, name: name.trim() });
+    } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.put('/api/company-groups/:id', (req, res) => {
+    const id = Number(req.params.id);
+    if (!db.prepare('SELECT id FROM company_groups WHERE id = ?').get(id))
+        return res.status(404).json({ error: 'Group not found' });
+    const { name, description } = req.body;
+    if (!name && description === undefined) return res.status(400).json({ error: 'Provide name or description to update' });
+    if (name && db.prepare('SELECT id FROM company_groups WHERE name = ? AND id != ?').get(name.trim(), id))
+        return res.status(409).json({ error: `Another group named "${name.trim()}" already exists` });
+    const fields = [], params = [];
+    if (name) { fields.push('name = ?'); params.push(name.trim()); }
+    if (description !== undefined) { fields.push('description = ?'); params.push(description); }
+    fields.push('updated_at = ?'); params.push(new Date().toISOString());
+    params.push(id);
+    db.prepare(`UPDATE company_groups SET ${fields.join(', ')} WHERE id = ?`).run(...params);
+    res.json({ success: true });
+});
+
+app.delete('/api/company-groups/:id', (req, res) => {
+    const id = Number(req.params.id);
+    if (!db.prepare('SELECT id FROM company_groups WHERE id = ?').get(id))
+        return res.status(404).json({ error: 'Group not found' });
+    db.prepare('DELETE FROM company_groups WHERE id = ?').run(id);
+    res.json({ success: true });
+});
+
+app.put('/api/company-groups/:id/members', (req, res) => {
+    const id = Number(req.params.id);
+    if (!db.prepare('SELECT id FROM company_groups WHERE id = ?').get(id))
+        return res.status(404).json({ error: 'Group not found' });
+    const { companyIds } = req.body;
+    if (!Array.isArray(companyIds) || companyIds.length === 0)
+        return res.status(400).json({ error: 'companyIds array must be non-empty' });
+    try {
+        db.transaction(() => {
+            db.prepare('DELETE FROM company_group_members WHERE group_id = ?').run(id);
+            const ins = db.prepare('INSERT OR IGNORE INTO company_group_members (group_id, company_id) VALUES (?, ?)');
+            for (const cid of companyIds) ins.run(id, cid);
+            db.prepare("UPDATE company_groups SET updated_at = ? WHERE id = ?").run(new Date().toISOString(), id);
+        })();
+        res.json({ success: true });
+    } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.post('/api/company-groups/:id/members/add', (req, res) => {
+    const id = Number(req.params.id);
+    if (!db.prepare('SELECT id FROM company_groups WHERE id = ?').get(id))
+        return res.status(404).json({ error: 'Group not found' });
+    const { companyId } = req.body;
+    if (!companyId) return res.status(400).json({ error: 'companyId is required' });
+    db.prepare('INSERT OR IGNORE INTO company_group_members (group_id, company_id) VALUES (?, ?)').run(id, companyId);
+    db.prepare("UPDATE company_groups SET updated_at = ? WHERE id = ?").run(new Date().toISOString(), id);
+    res.json({ success: true });
+});
+
+// Remove a company from ALL groups (make it standalone)
+app.delete('/api/company-groups/members/company/:companyId', (req, res) => {
+    const companyId = Number(req.params.companyId);
+    if (!companyId) return res.status(400).json({ error: 'Invalid companyId' });
+    const result = db.prepare('DELETE FROM company_group_members WHERE company_id = ?').run(companyId);
+    res.json({ success: true, removed: result.changes });
+});
+
+// ===== ALLOCATION RULES =====
+
+// List allocation rules for a group
+app.get('/api/allocation-rules', (req, res) => {
+    const groupId = Number(req.query.groupId);
+    if (!groupId) return res.json([]);
+    const rows = db.prepare(
+        'SELECT * FROM allocation_rules WHERE group_id = ? ORDER BY sort_order, id'
+    ).all(groupId);
+    res.json(rows.map(r => ({ ...r, config: JSON.parse(r.config || '{}') })));
+});
+
+// Create allocation rule
+app.post('/api/allocation-rules', (req, res) => {
+    const { groupId, rule_name, rule_type, config, affects_dashboard } = req.body;
+    if (!groupId || !rule_name || !rule_type || !config) {
+        return res.status(400).json({ error: 'Missing required fields' });
+    }
+    if (!['ratio', 'fixed', 'percent_income'].includes(rule_type)) {
+        return res.status(400).json({ error: 'Invalid rule_type' });
+    }
+    const maxOrder = db.prepare(
+        'SELECT MAX(sort_order) as mx FROM allocation_rules WHERE group_id = ?'
+    ).get(groupId);
+    const sortOrder = (maxOrder?.mx ?? -1) + 1;
+    const result = db.prepare(
+        `INSERT INTO allocation_rules (group_id, rule_name, rule_type, config, sort_order, affects_dashboard)
+         VALUES (?, ?, ?, ?, ?, ?)`
+    ).run(groupId, rule_name, rule_type, JSON.stringify(config), sortOrder, affects_dashboard ? 1 : 0);
+    res.json({ success: true, id: result.lastInsertRowid });
+});
+
+// Update allocation rule
+app.put('/api/allocation-rules/:id', (req, res) => {
+    const id = Number(req.params.id);
+    const { rule_name, rule_type, config, is_active, sort_order, affects_dashboard } = req.body;
+    const existing = db.prepare('SELECT * FROM allocation_rules WHERE id = ?').get(id);
+    if (!existing) return res.status(404).json({ error: 'Rule not found' });
+    db.prepare(
+        `UPDATE allocation_rules SET
+            rule_name = ?, rule_type = ?, config = ?, is_active = ?, sort_order = ?,
+            affects_dashboard = ?, updated_at = CURRENT_TIMESTAMP
+         WHERE id = ?`
+    ).run(
+        rule_name ?? existing.rule_name,
+        rule_type ?? existing.rule_type,
+        config ? JSON.stringify(config) : existing.config,
+        is_active ?? existing.is_active,
+        sort_order ?? existing.sort_order,
+        affects_dashboard != null ? (affects_dashboard ? 1 : 0) : (existing.affects_dashboard ?? 0),
+        id
+    );
+    res.json({ success: true });
+});
+
+// Toggle allocation rule active/inactive
+app.put('/api/allocation-rules/:id/toggle', (req, res) => {
+    const id = Number(req.params.id);
+    const { is_active } = req.body;
+    db.prepare('UPDATE allocation_rules SET is_active = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+        .run(is_active ? 1 : 0, id);
+    res.json({ success: true });
+});
+
+// Delete allocation rule
+app.delete('/api/allocation-rules/:id', (req, res) => {
+    const id = Number(req.params.id);
+    db.prepare('DELETE FROM allocation_rules WHERE id = ?').run(id);
+    res.json({ success: true });
+});
+
+// ===== WRITEOFF / ADD-BACK RULES =====
+
+// List writeoff rules for a group
+app.get('/api/writeoff-rules', (req, res) => {
+    const groupId = Number(req.query.groupId);
+    if (!groupId) return res.json([]);
+    const rows = db.prepare(
+        'SELECT * FROM writeoff_rules WHERE group_id = ? ORDER BY sort_order, id'
+    ).all(groupId);
+    res.json(rows.map(r => ({
+        ...r,
+        ledger_names: JSON.parse(r.ledger_names || '[]'),
+        company_ids: JSON.parse(r.company_ids || '[]'),
+        config: JSON.parse(r.config || '{}'),
+        // Backward compat: if old single company_id exists and company_ids is empty
+        ...(r.company_id && !JSON.parse(r.company_ids || '[]').length ? { company_ids: [r.company_id] } : {}),
+    })));
+});
+
+// Create writeoff rule
+app.post('/api/writeoff-rules', (req, res) => {
+    const { groupId, rule_name, rule_type, company_ids, ledger_names, config, affects_dashboard } = req.body;
+    if (!groupId || !rule_name || !rule_type || !company_ids?.length || !ledger_names?.length) {
+        return res.status(400).json({ error: 'Missing required fields' });
+    }
+    if (!['expense_addback', 'income_deduction'].includes(rule_type)) {
+        return res.status(400).json({ error: 'Invalid rule_type' });
+    }
+    const maxOrder = db.prepare(
+        'SELECT MAX(sort_order) as mx FROM writeoff_rules WHERE group_id = ?'
+    ).get(groupId);
+    const sortOrder = (maxOrder?.mx ?? -1) + 1;
+    // Include company_id for backward compat with old schema (NOT NULL column)
+    const primaryCompanyId = company_ids[0] || 0;
+    const result = db.prepare(
+        `INSERT INTO writeoff_rules (group_id, rule_name, rule_type, company_id, company_ids, ledger_names, config, sort_order, affects_dashboard)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(groupId, rule_name, rule_type, primaryCompanyId, JSON.stringify(company_ids), JSON.stringify(ledger_names),
+        JSON.stringify(config || {}), sortOrder, affects_dashboard ? 1 : 0);
+    res.json({ success: true, id: result.lastInsertRowid });
+});
+
+// Update writeoff rule
+app.put('/api/writeoff-rules/:id', (req, res) => {
+    const id = Number(req.params.id);
+    const { rule_name, rule_type, company_ids, ledger_names, config, is_active, sort_order, affects_dashboard } = req.body;
+    const existing = db.prepare('SELECT * FROM writeoff_rules WHERE id = ?').get(id);
+    if (!existing) return res.status(404).json({ error: 'Rule not found' });
+    db.prepare(
+        `UPDATE writeoff_rules SET
+            rule_name = ?, rule_type = ?, company_ids = ?, ledger_names = ?, config = ?, is_active = ?, sort_order = ?,
+            affects_dashboard = ?, updated_at = CURRENT_TIMESTAMP
+         WHERE id = ?`
+    ).run(
+        rule_name ?? existing.rule_name,
+        rule_type ?? existing.rule_type,
+        company_ids ? JSON.stringify(company_ids) : existing.company_ids,
+        ledger_names ? JSON.stringify(ledger_names) : existing.ledger_names,
+        config ? JSON.stringify(config) : (existing.config || '{}'),
+        is_active ?? existing.is_active,
+        sort_order ?? existing.sort_order,
+        affects_dashboard != null ? (affects_dashboard ? 1 : 0) : (existing.affects_dashboard ?? 0),
+        id
+    );
+    res.json({ success: true });
+});
+
+// Toggle writeoff rule active/inactive
+app.put('/api/writeoff-rules/:id/toggle', (req, res) => {
+    const id = Number(req.params.id);
+    const { is_active } = req.body;
+    db.prepare('UPDATE writeoff_rules SET is_active = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+        .run(is_active ? 1 : 0, id);
+    res.json({ success: true });
+});
+
+// Delete writeoff rule
+app.delete('/api/writeoff-rules/:id', (req, res) => {
+    const id = Number(req.params.id);
+    db.prepare('DELETE FROM writeoff_rules WHERE id = ?').run(id);
+    res.json({ success: true });
+});
+
+// Ledgers for writeoff rule form (filtered by company + expense/income type)
+app.get('/api/ledgers/for-writeoff', (req, res) => {
+    const companyIds = (req.query.companyIds || req.query.companyId || '').split(',').map(Number).filter(Boolean);
+    const ruleType = req.query.ruleType || '';
+    if (!companyIds.length || !ruleType) return res.json([]);
+
+    try {
+        const sets = buildPLGroupSets(companyIds);
+        let groupSet;
+        if (ruleType === 'expense_addback') {
+            groupSet = new Set([...sets.indirectDebit, ...sets.directDebit]);
+        } else {
+            groupSet = new Set([...sets.indirectCredit, ...sets.directCredit]);
+        }
+
+        if (!groupSet.size) return res.json([]);
+        const groupNames = [...groupSet];
+        const gph = groupNames.map(() => '?').join(',');
+        const cph = companyIds.map(() => '?').join(',');
+        const rows = db.prepare(
+            `SELECT DISTINCT l.name FROM ledgers l
+             WHERE l.company_id IN (${cph}) AND (l.group_name IN (${gph}) OR l.parent_group IN (${gph}))
+             ORDER BY l.name`
+        ).all(...companyIds, ...groupNames, ...groupNames);
+        res.json(rows.map(r => r.name));
+    } catch (err) {
+        console.error('Ledger for-writeoff error:', err);
+        res.json([]);
+    }
+});
+
+// Ledger name search (autocomplete) within a company group
+app.get('/api/ledgers/search', (req, res) => {
+    const q = (req.query.q || '').trim();
+    const groupId = Number(req.query.groupId);
+    if (!q || q.length < 2 || !groupId) return res.json([]);
+    const memberIds = db.prepare(
+        'SELECT company_id FROM company_group_members WHERE group_id = ?'
+    ).all(groupId).map(r => r.company_id);
+    if (!memberIds.length) return res.json([]);
+    const placeholders = memberIds.map(() => '?').join(',');
+    const rows = db.prepare(
+        `SELECT DISTINCT name FROM ledgers
+         WHERE company_id IN (${placeholders}) AND name LIKE ?
+         ORDER BY name LIMIT 15`
+    ).all(...memberIds, `%${q}%`);
+    res.json(rows.map(r => r.name));
+});
+
+// Ledgers filtered by P&L category for allocation rule form
+app.get('/api/ledgers/by-category', (req, res) => {
+    const companyIds = (req.query.companyIds || '').split(',').map(Number).filter(Boolean);
+    const category = req.query.category || '';
+    if (!companyIds.length || !category) return res.json([]);
+
+    try {
+        // Map category to the right group set
+        const sets = buildPLGroupSets(companyIds);
+        let groupSet;
+        if (category === 'direct_income')     groupSet = sets.directCredit;
+        else if (category === 'indirect_income')  groupSet = sets.indirectCredit;
+        else if (category === 'direct_expense')   groupSet = sets.directDebit;
+        else if (category === 'indirect_expense') groupSet = sets.indirectDebit;
+        else return res.json([]);
+
+        if (!groupSet || !groupSet.size) return res.json([]);
+
+        const groupNames = [...groupSet];
+        const gPh = groupNames.map(() => '?').join(',');
+        const cPh = companyIds.map(() => '?').join(',');
+        const rows = db.prepare(
+            `SELECT DISTINCT ledger_name FROM trial_balance
+             WHERE company_id IN (${cPh}) AND group_name IN (${gPh})
+             ORDER BY ledger_name`
+        ).all(...companyIds, ...groupNames);
+        res.json(rows.map(r => r.ledger_name));
+    } catch (err) {
+        console.error('ledgers/by-category error:', err);
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// ===== CLIENT USER MANAGEMENT (Admin only) =====
+app.get('/api/admin/clients', adminOnly, (req, res) => {
+    try {
+        const clients = db.prepare('SELECT id, username, display_name, is_active, created_at FROM client_users ORDER BY username').all();
+        for (const c of clients) {
+            c.companies = db.prepare(`
+                SELECT ca.company_id as id, co.name
+                FROM client_company_access ca
+                LEFT JOIN companies co ON co.id = ca.company_id
+                WHERE ca.client_id = ?
+            `).all(c.id);
+            c.company_ids = c.companies.map(co => co.id);
+            c.features = JSON.parse(c.features || '{}');
+        }
+        res.json(clients);
+    } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.post('/api/admin/clients', adminOnly, (req, res) => {
+    const { username, password, display_name, company_ids, features } = req.body;
+    if (!username || !password) return res.status(400).json({ error: 'Username and password required' });
+    try {
+        const hash = bcrypt.hashSync(password, 10);
+        const featuresJson = JSON.stringify(features || {});
+        const result = db.prepare('INSERT INTO client_users (username, password_hash, display_name, features) VALUES (?, ?, ?, ?)').run(username, hash, display_name || '', featuresJson);
+        const clientId = result.lastInsertRowid;
+        if (company_ids && company_ids.length) {
+            const ins = db.prepare('INSERT INTO client_company_access (client_id, company_id) VALUES (?, ?)');
+            for (const cid of company_ids) ins.run(clientId, cid);
+        }
+        res.json({ success: true, id: clientId });
+    } catch (err) {
+        if (err.message.includes('UNIQUE')) return res.status(400).json({ error: 'Username already exists' });
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.put('/api/admin/clients/:id', adminOnly, (req, res) => {
+    const id = Number(req.params.id);
+    const { password, display_name, company_ids, is_active, features } = req.body;
+    try {
+        if (password) {
+            const hash = bcrypt.hashSync(password, 10);
+            db.prepare('UPDATE client_users SET password_hash = ? WHERE id = ?').run(hash, id);
+        }
+        if (display_name !== undefined) db.prepare('UPDATE client_users SET display_name = ? WHERE id = ?').run(display_name, id);
+        if (is_active !== undefined) db.prepare('UPDATE client_users SET is_active = ? WHERE id = ?').run(is_active ? 1 : 0, id);
+        if (features !== undefined) db.prepare('UPDATE client_users SET features = ? WHERE id = ?').run(JSON.stringify(features), id);
+        if (company_ids !== undefined) {
+            db.prepare('DELETE FROM client_company_access WHERE client_id = ?').run(id);
+            const ins = db.prepare('INSERT INTO client_company_access (client_id, company_id) VALUES (?, ?)');
+            for (const cid of company_ids) ins.run(id, cid);
+        }
+        res.json({ success: true });
+    } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.delete('/api/admin/clients/:id', adminOnly, (req, res) => {
+    try {
+        db.prepare('DELETE FROM client_users WHERE id = ?').run(Number(req.params.id));
+        res.json({ success: true });
+    } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// Delete a company and all its data
+app.delete('/api/companies/:id', (req, res) => {
+    const id = Number(req.params.id);
+    if (!id) return res.status(400).json({ error: 'Invalid company id' });
+    const company = db.prepare('SELECT id, name FROM companies WHERE id = ?').get(id);
+    if (!company) return res.status(404).json({ error: 'Company not found' });
+    // Remove group memberships, then delete the company (cascade doesn't cover all tables)
+    db.prepare('DELETE FROM company_group_members WHERE company_id = ?').run(id);
+    db.prepare('DELETE FROM companies WHERE id = ?').run(id);
+    res.json({ success: true, deleted: company.name });
+});
+
 // ===== SETTINGS =====
 
 app.get('/api/settings', (req, res) => {
@@ -1311,6 +2167,7 @@ app.get('/api/dashboard/stock-item-ledger', (req, res) => {
 // ===== REPORT DOWNLOAD =====
 const { generatePDF, generateExcel, fmtINR, fmtLakhs } = require('./report-generator');
 const { generateDocx } = require('./docx-generator');
+const { generateCFOReviewDocx } = require('./cfo-review-generator');
 
 const PL_LINES = [
     { key: 'revenue',          label: 'Revenue (Sales)',   bold: false },
@@ -1326,20 +2183,30 @@ const PL_LINES = [
 ];
 
 function buildFilterLabel(query) {
-    const parts = [query.state, query.city, query.location,
-                   (query.type && query.type !== 'All') ? query.type : '']
+    const parts = [];
+    if (query.groupId) {
+        const grp = db.prepare('SELECT name FROM company_groups WHERE id = ?').get(Number(query.groupId));
+        if (grp) parts.push(grp.name);
+    }
+    const geoParts = [query.state, query.city, query.location,
+                      (query.type && query.type !== 'All') ? query.type : '']
         .filter(v => v && v.trim());
+    parts.push(...geoParts);
     return parts.length ? parts.join(' > ') : 'All Companies';
 }
 
 function buildReportFilename(query, format) {
     const prefix = format === 'docx' ? 'CFO_Insights' : 'TallyVision_Report';
     const parts = [prefix];
+    if (query.groupId) {
+        const grp = db.prepare('SELECT name FROM company_groups WHERE id = ?').get(Number(query.groupId));
+        if (grp) parts.push(grp.name.replace(/\s+/g, '-'));
+    }
     const filters = [query.state, query.city, query.location,
                      (query.type && query.type !== 'All') ? query.type : '']
         .filter(v => v && v.trim())
         .map(v => v.replace(/\s+/g, '-'));
-    if (filters.length === 0) filters.push('All');
+    if (!query.groupId && filters.length === 0) filters.push('All');
     parts.push(...filters);
     if (query.fromDate) parts.push(query.fromDate);
     if (query.toDate) parts.push(query.toDate);
@@ -1413,7 +2280,7 @@ function buildPLStatement(req, ids, from, to) {
                 for (const et of locTypes) {
                     const etIds = companies.filter(c => c.city === city && c.location === loc && c.entity_type === et).map(c => c.id);
                     if (etIds.length > 0) {
-                        columns.push({ name: et, data: computeKPIData(etIds, from, to) });
+                        columns.push({ name: et, data: computeKPIData(etIds, from, to), _ids: etIds });
                         citySpan++;
                     }
                 }
@@ -1427,7 +2294,7 @@ function buildPLStatement(req, ids, from, to) {
         // Total column
         if (level1) level1.push({ label: 'Total', span: 1 });
         if (level2) level2.push({ label: '', span: 1 });
-        columns.push({ name: 'Total', data: computeKPIData(ids, from, to) });
+        columns.push({ name: 'Total', data: computeKPIData(ids, from, to), _ids: ids });
 
         return { columnar: true, level1, level2, columns, lines: PL_LINES };
 
@@ -1437,10 +2304,10 @@ function buildPLStatement(req, ids, from, to) {
         for (const et of types) {
             const etIds = companies.filter(c => c.entity_type === et).map(c => c.id);
             if (etIds.length > 0) {
-                columns.push({ name: et, data: computeKPIData(etIds, from, to) });
+                columns.push({ name: et, data: computeKPIData(etIds, from, to), _ids: etIds });
             }
         }
-        columns.push({ name: 'Total', data: computeKPIData(ids, from, to) });
+        columns.push({ name: 'Total', data: computeKPIData(ids, from, to), _ids: ids });
         return { columnar: true, level1: null, level2: null, columns, lines: PL_LINES };
 
     } else if (multiCity || multiLoc) {
@@ -1458,7 +2325,7 @@ function buildPLStatement(req, ids, from, to) {
             for (const loc of cityLocs) {
                 const locIds = companies.filter(c => c.city === city && c.location === loc).map(c => c.id);
                 if (locIds.length > 0) {
-                    columns.push({ name: loc, data: computeKPIData(locIds, from, to) });
+                    columns.push({ name: loc, data: computeKPIData(locIds, from, to), _ids: locIds });
                     citySpan++;
                 }
             }
@@ -1470,14 +2337,14 @@ function buildPLStatement(req, ids, from, to) {
 
         // Total column
         if (level1) level1.push({ label: 'Total', span: 1 });
-        columns.push({ name: 'Total', data: computeKPIData(ids, from, to) });
+        columns.push({ name: 'Total', data: computeKPIData(ids, from, to), _ids: ids });
 
         return { columnar: true, level1, level2: null, columns, lines: PL_LINES };
 
     } else {
         // ── Single column (single city, single location, specific type) ──
         const label = type !== 'All' ? type : (types[0] || 'All');
-        return { columnar: false, level1: null, level2: null, columns: [{ name: label, data: computeKPIData(ids, from, to) }], lines: PL_LINES };
+        return { columnar: false, level1: null, level2: null, columns: [{ name: label, data: computeKPIData(ids, from, to), _ids: ids }], lines: PL_LINES };
     }
 }
 
@@ -2262,6 +3129,1196 @@ function buildComplianceCalendar() {
     }
     return calendar;
 }
+
+// ===== CFO PERFORMANCE REVIEW (per-unit breakdown) =====
+
+function buildCFOReviewData(req, ids, groupId, from, to) {
+    const curMonthEnd   = to;
+    const curMonthStart = startOfMonth(to);
+    const priorEnd      = endOfMonth(subtractMonth(to, 1));
+    const priorStart    = startOfMonth(priorEnd);
+
+    // Get company details for filtered units (ids already resolved with geo filters)
+    const idPh = ids.map(() => '?').join(',');
+    const companyRows = db.prepare(
+        `SELECT c.id, c.name, c.city, c.location, c.entity_type, c.state
+         FROM companies c
+         WHERE c.id IN (${idPh}) AND c.is_active = 1
+         ORDER BY c.entity_type, c.location, c.name`
+    ).all(...ids);
+
+    // Compute KPI per company (current month)
+    const units = companyRows.map(comp => {
+        const kpi = computeKPIData([comp.id], curMonthStart, curMonthEnd);
+        const totalIncome = (kpi.revenue || 0) + (kpi.directIncome || 0);
+        const totalExpenses = (kpi.purchase || 0) + (kpi.directExpenses || 0) + (kpi.indirectExpenses || 0);
+        const gpPct = totalIncome ? (kpi.grossProfit / totalIncome * 100) : 0;
+        const npPct = totalIncome ? (kpi.netProfit / totalIncome * 100) : 0;
+
+        let status = 'Healthy';
+        if (kpi.netProfit < -50000) status = 'Critical';
+        else if (kpi.netProfit < 0) status = 'Attention';
+
+        return {
+            companyId: comp.id,
+            name: comp.name,
+            city: comp.city,
+            location: comp.location,
+            entityType: comp.entity_type,
+            revenue: kpi.revenue || 0,
+            directIncome: kpi.directIncome || 0,
+            purchase: kpi.purchase || 0,
+            directExpenses: kpi.directExpenses || 0,
+            indirectExpenses: kpi.indirectExpenses || 0,
+            indirectIncome: kpi.indirectIncome || 0,
+            openingStock: kpi.openingStock || 0,
+            closingStock: kpi.closingStock || 0,
+            grossProfit: kpi.grossProfit || 0,
+            netProfit: kpi.netProfit || 0,
+            cashBankBalance: kpi.cashBankBalance || 0,
+            totalExpenses,
+            gpPct,
+            npPct,
+            status,
+        };
+    });
+
+    // Apply allocation rules
+    const allocRules = db.prepare(
+        'SELECT * FROM allocation_rules WHERE group_id = ? AND is_active = 1 ORDER BY sort_order'
+    ).all(groupId);
+
+    for (const rule of allocRules) {
+        const config = JSON.parse(rule.config || '{}');
+        applyAllocationRule(units, rule.rule_type, config, from, to);
+    }
+
+    // Recompute GP/NP/status after allocations
+    units.forEach(u => {
+        const totalIncome = (u.revenue || 0) + (u.directIncome || 0);
+        // GP unchanged by allocations; only NP recalculated
+        u.netProfit = (u.grossProfit || 0) + (u.indirectIncome || 0) - (u.indirectExpenses || 0);
+        u.totalExpenses = (u.purchase || 0) + (u.directExpenses || 0) + (u.indirectExpenses || 0);
+        u.gpPct = totalIncome ? (u.grossProfit / totalIncome * 100) : 0;
+        u.npPct = totalIncome ? (u.netProfit / totalIncome * 100) : 0;
+        if (u.netProfit < -50000) u.status = 'Critical';
+        else if (u.netProfit < 0) u.status = 'Attention';
+        else u.status = 'Healthy';
+    });
+
+    // Consolidated KPI
+    const consolidated = computeKPIData(ids, curMonthStart, curMonthEnd);
+    const priorConsolidated = computeKPIData(ids, priorStart, priorEnd);
+
+    // Stock per company
+    const stockByUnit = [];
+    for (const comp of companyRows) {
+        const stockRow = db.prepare(`
+            SELECT SUM(closing_value) as cv
+            FROM stock_summary
+            WHERE company_id = ?
+              AND period_to = (SELECT MAX(period_to) FROM stock_summary WHERE company_id = ? AND period_to <= ?)
+        `).get(comp.id, comp.id, curMonthEnd);
+        if (stockRow && stockRow.cv) {
+            stockByUnit.push({ companyId: comp.id, companyName: comp.name, closingValue: Math.abs(stockRow.cv) });
+        }
+    }
+    stockByUnit.sort((a, b) => b.closingValue - a.closingValue);
+
+    // Group info
+    const groupInfo = db.prepare('SELECT name FROM company_groups WHERE id = ?').get(groupId);
+    const groupName = groupInfo?.name || 'Company Group';
+
+    // City label (most common city)
+    const cities = [...new Set(companyRows.map(c => c.city).filter(Boolean))];
+    const cityLabel = cities.length === 1 ? `${cities[0]} Network` : `${cities.length}-City Network`;
+
+    // Auto-generate narrative
+    const narrative = [];
+    const totalRev = consolidated.revenue + consolidated.directIncome;
+    const priorRev = priorConsolidated.revenue + priorConsolidated.directIncome;
+    const revGrowth = priorRev ? ((totalRev - priorRev) / Math.abs(priorRev) * 100) : 0;
+
+    if (revGrowth) narrative.push(`Total Operating Income: ${fmtLakhs(totalRev)}L (${revGrowth >= 0 ? '+' : ''}${revGrowth.toFixed(1)}% MoM)`);
+
+    const gpPctCons = totalRev ? (consolidated.grossProfit / totalRev * 100) : 0;
+    narrative.push(`GP Margin: ${gpPctCons.toFixed(1)}%`);
+
+    const npGrowth = priorConsolidated.netProfit ? ((consolidated.netProfit - priorConsolidated.netProfit) / Math.abs(priorConsolidated.netProfit) * 100) : 0;
+    narrative.push(`Net Profit: ${fmtLakhs(consolidated.netProfit)}L${npGrowth ? ` (${npGrowth >= 0 ? '+' : ''}${npGrowth.toFixed(1)}% MoM)` : ''}`);
+    narrative.push(`Cash & Bank: ${fmtLakhs(consolidated.cashBankBalance)}L`);
+
+    const lossMaking = units.filter(u => u.netProfit < 0);
+    if (lossMaking.length) {
+        narrative.push(`${lossMaking.length} loss-making unit(s): ${lossMaking.map(u => u.name.split(':').pop().split('-')[0].trim()).join(', ')}`);
+    }
+
+    // Auto-generate action items
+    const actionItems = [];
+    lossMaking.forEach(u => {
+        actionItems.push(`${u.name.split(':').pop().split('-')[0].trim()}: Develop turnaround plan. Current NP: ${fmtLakhs(u.netProfit)}L`);
+    });
+    const highExpUnits = units.filter(u => {
+        const income = u.revenue + u.directIncome;
+        return income > 0 && ((u.directExpenses + u.purchase) / income * 100) > 70;
+    });
+    highExpUnits.forEach(u => {
+        actionItems.push(`${u.name.split(':').pop().split('-')[0].trim()}: Direct expense ratio exceeds 70% — review and rationalize.`);
+    });
+    if (stockByUnit.length) {
+        actionItems.push('Conduct stock audit across all sub-units. Implement monthly stock-day reporting.');
+    }
+    actionItems.push(`Network Net Profit target for next month: ${fmtLakhs(Math.max(consolidated.netProfit * 1.2, 1000000))}L minimum.`);
+
+    // Auto-generate rating
+    const profitableCount = units.filter(u => u.netProfit > 0).length;
+    const profitablePct = units.length ? (profitableCount / units.length * 100) : 0;
+    const npMargin = totalRev ? (consolidated.netProfit / totalRev * 100) : 0;
+    let rating = 'Needs Attention';
+    if (profitablePct >= 90 && npMargin >= 10) rating = 'Excellent';
+    else if (profitablePct >= 75 && npMargin >= 5) rating = 'Good';
+    else if (profitablePct >= 50 && npMargin >= 0) rating = 'Fair';
+
+    // Auto-generate commentary
+    const commentary = [
+        `Revenue momentum is ${revGrowth > 5 ? 'strong' : revGrowth > 0 ? 'moderate' : 'weak'} with ${fmtPctS(revGrowth)} MoM growth.`,
+        `${profitableCount} of ${units.length} units are profitable this period.`,
+        lossMaking.length ? `${lossMaking.length} unit(s) are loss-making and require immediate attention.` : 'All units are profitable.',
+        `Network-level GP margin stands at ${gpPctCons.toFixed(1)}%.`,
+        npMargin >= 5 ? 'Net profitability is healthy.' : npMargin >= 0 ? 'Net profitability is thin — cost discipline needed.' : 'Network is operating at a net loss.',
+    ].join('\n');
+
+    return {
+        groupName,
+        cityLabel,
+        filterLabel: buildFilterLabel(req.query),
+        period: { from: curMonthStart, to: curMonthEnd },
+        generatedAt: new Date().toISOString(),
+        rating,
+        adjustmentNotes: '',
+        commentary,
+        narrative,
+        actionItems,
+        units,
+        consolidated,
+        priorConsolidated,
+        stockByUnit,
+        allocationsApplied: allocRules.length > 0,
+    };
+}
+
+function fmtPctS(num) { return `${num >= 0 ? '+' : ''}${Number(num).toFixed(1)}%`; }
+
+// Look up a specific ledger's net debit flow for a company in a date range
+function getLedgerAmount(companyId, ledgerName, from, to) {
+    const row = db.prepare(`
+        SELECT SUM(net_debit) - SUM(net_credit) as total
+        FROM trial_balance t
+        WHERE company_id = ? AND ledger_name = ?
+          AND period_from >= ? AND period_to <= ?
+          AND NOT EXISTS (
+              SELECT 1 FROM trial_balance t2
+              WHERE t2.company_id = t.company_id
+                AND t2.ledger_name = t.ledger_name
+                AND t2.period_from = t.period_from
+                AND t2.period_to < t.period_to
+          )
+    `).get(companyId, ledgerName, from, to);
+    return row?.total || 0;
+}
+
+// Look up multiple ledgers' combined net debit flow (for multi-select ledger names)
+function getLedgerAmountMulti(companyId, ledgerNames, from, to) {
+    if (!ledgerNames || !ledgerNames.length) return 0;
+    const ph = ledgerNames.map(() => '?').join(',');
+    const row = db.prepare(`
+        SELECT SUM(net_debit) - SUM(net_credit) as total
+        FROM trial_balance t
+        WHERE company_id = ? AND ledger_name IN (${ph})
+          AND period_from >= ? AND period_to <= ?
+          AND NOT EXISTS (
+              SELECT 1 FROM trial_balance t2
+              WHERE t2.company_id = t.company_id
+                AND t2.ledger_name = t.ledger_name
+                AND t2.period_from = t.period_from
+                AND t2.period_to < t.period_to
+          )
+    `).get(companyId, ...ledgerNames, from, to);
+    return row?.total || 0;
+}
+
+// Resolve ledger_names from config (supports both legacy single and new multi-select)
+function resolveLedgerNames(config) {
+    if (config.ledger_names && config.ledger_names.length) return config.ledger_names;
+    if (config.ledger_name) return [config.ledger_name];
+    return [];
+}
+
+// Returns overlapping months between rule's effective period and the query range
+function getEffectiveOverlap(config, fromDate, toDate) {
+    // Parse query range
+    const qStart = fromDate ? new Date(fromDate + 'T00:00:00') : new Date('2000-01-01');
+    const qEnd = toDate ? new Date(toDate + 'T00:00:00') : new Date('2099-12-31');
+
+    // Parse effective period (YYYY-MM format); absent = unbounded
+    let eStart = new Date('2000-01-01');
+    if (config.effective_from) {
+        const [y, m] = config.effective_from.split('-').map(Number);
+        eStart = new Date(y, m - 1, 1);
+    }
+    let eEnd = new Date('2099-12-31');
+    if (config.effective_to) {
+        const [y, m] = config.effective_to.split('-').map(Number);
+        eEnd = new Date(y, m, 0); // last day of that month
+    }
+
+    // Overlap range
+    const overlapStart = new Date(Math.max(qStart.getTime(), eStart.getTime()));
+    const overlapEnd = new Date(Math.min(qEnd.getTime(), eEnd.getTime()));
+
+    if (overlapStart > overlapEnd) return { overlaps: false, months: [], monthCount: 0 };
+
+    // Enumerate months in overlap
+    const months = [];
+    let cur = new Date(overlapStart.getFullYear(), overlapStart.getMonth(), 1);
+    const lastMonth = new Date(overlapEnd.getFullYear(), overlapEnd.getMonth(), 1);
+    while (cur <= lastMonth) {
+        months.push(`${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, '0')}`);
+        cur.setMonth(cur.getMonth() + 1);
+    }
+    return { overlaps: true, months, monthCount: months.length };
+}
+
+// Resolve the total fixed amount for the given months
+function resolveFixedAmount(config, months) {
+    if (config.monthly_amounts && typeof config.monthly_amounts === 'object') {
+        // Month-wise mode: sum amounts for matching months
+        return months.reduce((sum, m) => sum + (Number(config.monthly_amounts[m]) || 0), 0);
+    }
+    // Uniform mode: amount is per-month, multiply by month count
+    return (Number(config.amount) || 0) * months.length;
+}
+
+function applyAllocationRule(units, ruleType, config, from, to) {
+    // Check effective period overlap
+    const overlap = getEffectiveOverlap(config, from, to);
+    if (!overlap.overlaps) return;
+
+    const findUnit = (id) => units.find(u => u.companyId === id);
+
+    if (ruleType === 'fixed') {
+        const source = findUnit(config.source_company_id);
+        const target = findUnit(config.target_company_id);
+        if (!source || !target) return;
+        const amount = resolveFixedAmount(config, overlap.months);
+        // Deduct from source indirect expenses, add to target
+        source.indirectExpenses = (source.indirectExpenses || 0) - amount;
+        target.indirectExpenses = (target.indirectExpenses || 0) + amount;
+    }
+
+    if (ruleType === 'ratio') {
+        const source = findUnit(config.source_company_id);
+        if (!source) return;
+        const targets = config.targets || [];
+        const totalRatio = targets.reduce((s, t) => s + (Number(t.ratio) || 0), 0);
+        if (!totalRatio) return;
+
+        // Look up the SPECIFIC ledger's amount (not entire indirect expenses)
+        const ledgerNms = resolveLedgerNames(config);
+        const ledgerAmount = (from && to && ledgerNms.length)
+            ? getLedgerAmountMulti(config.source_company_id, ledgerNms, from, to)
+            : (source.indirectExpenses || 0);
+
+        // Source's own ratio share
+        const sourceTarget = targets.find(t => t.company_id === config.source_company_id);
+        const sourceRatio = sourceTarget ? Number(sourceTarget.ratio) : 0;
+        const sourceShare = (sourceRatio / totalRatio) * ledgerAmount;
+
+        // Amount redistributed away from source
+        const redistributed = ledgerAmount - sourceShare;
+
+        // Reduce source's indirect expenses by the amount redistributed away
+        source.indirectExpenses = (source.indirectExpenses || 0) - redistributed;
+
+        // Distribute to other targets
+        const otherTargets = targets.filter(t => t.company_id !== config.source_company_id);
+        for (const t of otherTargets) {
+            const targetUnit = findUnit(t.company_id);
+            if (!targetUnit) continue;
+            const share = (Number(t.ratio) / totalRatio) * ledgerAmount;
+            targetUnit.indirectExpenses = (targetUnit.indirectExpenses || 0) + share;
+        }
+    }
+
+    if (ruleType === 'percent_income') {
+        const target = findUnit(config.target_company_id);
+        if (!target) return;
+        const pct = (Number(config.percentage) || 0) / 100;
+        const sourceIds = config.source_company_ids || [];
+
+        // If specific ledger(s) are named, use their balance; otherwise use directIncome/revenue
+        const ledgerNms = resolveLedgerNames(config);
+        for (const sid of sourceIds) {
+            const source = findUnit(sid);
+            if (!source) continue;
+            let incomeBase;
+            if (from && to && ledgerNms.length) {
+                incomeBase = Math.abs(getLedgerAmountMulti(sid, ledgerNms, from, to));
+            } else {
+                incomeBase = source.directIncome || source.revenue || 0;
+            }
+            const chargeAmount = incomeBase * pct;
+
+            // Source gets an expense (HO charges)
+            source.indirectExpenses = (source.indirectExpenses || 0) + chargeAmount;
+
+            // Target gets income
+            target.indirectIncome = (target.indirectIncome || 0) + chargeAmount;
+        }
+    }
+}
+
+// CFO Review preview (returns JSON for edit modal)
+// CFO Review preview (returns JSON for edit modal) — respects geo filters
+app.get('/api/reports/cfo-review/preview', (req, res) => {
+    try {
+        const groupId = Number(req.query.groupId);
+        if (!groupId) return res.status(400).json({ error: 'groupId required (CFO Review works with company groups)' });
+
+        // Use resolveIds which intersects group members with geo filters
+        const ids = resolveIds(req);
+        if (!ids || !ids.length) return res.status(400).json({ error: 'No active companies match the current filters' });
+
+        const from = req.query.fromDate || '2024-04-01';
+        const to   = req.query.toDate   || '2025-03-31';
+
+        const data = buildCFOReviewData(req, ids, groupId, from, to);
+        res.json(data);
+    } catch (err) {
+        console.error('CFO Review preview error:', err);
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// CFO Review download (accepts user edits, generates Word doc) — respects geo filters
+app.post('/api/reports/cfo-review/download', async (req, res) => {
+    try {
+        const groupId = Number(req.query.groupId || req.body.groupId);
+        if (!groupId) return res.status(400).json({ error: 'groupId required' });
+
+        // Use resolveIds which intersects group members with geo filters
+        const ids = resolveIds(req);
+        if (!ids || !ids.length) return res.status(400).json({ error: 'No active companies match the current filters' });
+
+        const from = req.query.fromDate || req.body.fromDate || '2024-04-01';
+        const to   = req.query.toDate   || req.body.toDate   || '2025-03-31';
+
+        const data = buildCFOReviewData(req, ids, groupId, from, to);
+
+        // Apply user edits from request body
+        if (req.body.rating) data.rating = req.body.rating;
+        if (req.body.commentary) data.commentary = req.body.commentary;
+        if (req.body.adjustmentNotes != null) data.adjustmentNotes = req.body.adjustmentNotes;
+        if (req.body.actionItems) data.actionItems = req.body.actionItems;
+
+        const groupInfo = db.prepare('SELECT name FROM company_groups WHERE id = ?').get(groupId);
+        const groupName = (groupInfo?.name || 'Group').replace(/\s+/g, '_');
+        const filterParts = [req.query.state, req.query.city, req.query.location,
+            (req.query.type && req.query.type !== 'All') ? req.query.type : ''].filter(v => v && v.trim()).map(v => v.replace(/\s+/g, '_'));
+        const monthStr = monthLabel(to).replace(/\s+/g, '_');
+        const filename = `CFO_Review_${groupName}${filterParts.length ? '_' + filterParts.join('_') : ''}_${monthStr}.docx`;
+
+        await generateCFOReviewDocx(data, res, filename);
+    } catch (err) {
+        console.error('CFO Review download error:', err);
+        if (!res.headersSent) {
+            res.status(500).json({ error: err.message });
+        }
+    }
+});
+
+// ===== TABLE VIEW ENDPOINTS =====
+
+// P&L Statement (columnar, for table view)
+app.get('/api/reports/profit-loss', (req, res) => {
+    const ids = resolveIds(req);
+    if (!ids) return res.status(400).json({ error: 'No companies selected' });
+    const from = req.query.fromDate || '2024-04-01';
+    const to   = req.query.toDate   || '2025-03-31';
+    try {
+        const pl = buildPLStatement(req, ids, from, to);
+
+        // Inject allocation adjustment rows if dashboard-affecting rules exist
+        const groupId = Number(req.query.groupId);
+        if (groupId && ids.length > 1 && pl.columns) {
+            const rules = getDashboardAllocRules(groupId);
+            if (rules) {
+                // Build per-company KPIs once (all companies in the group)
+                const allUnits = ids.map(cid => {
+                    const kpi = computeKPIData([cid], from, to);
+                    return { companyId: cid, ...kpi };
+                });
+
+                // Snapshot pre-allocation values per company
+                const preAlloc = {};
+                allUnits.forEach(u => {
+                    preAlloc[u.companyId] = {
+                        revenue: u.revenue || 0,
+                        directIncome: u.directIncome || 0,
+                        indirectExpenses: u.indirectExpenses || 0,
+                        indirectIncome: u.indirectIncome || 0,
+                        grossProfit: u.grossProfit || 0,
+                        netProfit: u.netProfit || 0,
+                    };
+                });
+
+                // Apply all rules (effective period + amount handled inside)
+                applyAllocRulesToUnits(allUnits, rules, from, to);
+
+                // Build per-rule adjustment lines with per-column amounts
+                const adjustmentLines = [];
+                for (const rule of rules) {
+                    const config = JSON.parse(rule.config || '{}');
+                    const lineKey = `alloc_${rule.id}`;
+
+                    if (rule.rule_type === 'fixed') {
+                        const overlap = getEffectiveOverlap(config, from, to);
+                        const amt = overlap.overlaps ? resolveFixedAmount(config, overlap.months) : 0;
+                        const colAmounts = {};
+                        pl.columns.forEach((col, ci) => {
+                            const colIds = col._ids || [];
+                            const hasSource = colIds.includes(config.source_company_id);
+                            const hasTarget = colIds.includes(config.target_company_id);
+                            // Source: expense goes down (negative = good for NP)
+                            // Target: expense goes up (positive = bad for NP)
+                            if (hasSource && hasTarget) colAmounts[ci] = 0;
+                            else if (hasSource) colAmounts[ci] = -amt;
+                            else if (hasTarget) colAmounts[ci] = amt;
+                            else colAmounts[ci] = 0;
+                        });
+                        adjustmentLines.push({ key: lineKey, label: `Alloc: ${rule.rule_name}`, _allocation: true, _colAmounts: colAmounts });
+
+                    } else if (rule.rule_type === 'ratio') {
+                        // Look up the specific ledger amount from source
+                        const ledgerNms = resolveLedgerNames(config);
+                        const ledgerAmt = ledgerNms.length
+                            ? getLedgerAmountMulti(config.source_company_id, ledgerNms, from, to)
+                            : 0;
+                        const targets = config.targets || [];
+                        const totalRatio = targets.reduce((s, t) => s + (Number(t.ratio) || 0), 0);
+                        const sourceTarget = targets.find(t => t.company_id === config.source_company_id);
+                        const sourceRatio = sourceTarget ? Number(sourceTarget.ratio) : 0;
+                        const redistributed = ledgerAmt - (sourceRatio / totalRatio * ledgerAmt);
+
+                        const colAmounts = {};
+                        pl.columns.forEach((col, ci) => {
+                            const colIds = col._ids || [];
+                            let colDelta = 0;
+                            // Source loses redistributed amount
+                            if (colIds.includes(config.source_company_id)) colDelta -= redistributed;
+                            // Each target gains its ratio share
+                            for (const t of targets) {
+                                if (t.company_id === config.source_company_id) continue;
+                                if (colIds.includes(t.company_id)) {
+                                    colDelta += (Number(t.ratio) / totalRatio) * ledgerAmt;
+                                }
+                            }
+                            colAmounts[ci] = colDelta;
+                        });
+                        adjustmentLines.push({ key: lineKey, label: `Alloc: ${rule.rule_name}`, _allocation: true, _colAmounts: colAmounts });
+
+                    } else if (rule.rule_type === 'percent_income') {
+                        const colAmounts = {};
+                        const pct = (Number(config.percentage) || 0) / 100;
+                        const sourceIds = config.source_company_ids || [];
+                        const targetId = config.target_company_id;
+
+                        // Compute income base per source using the specific ledger(s) if named
+                        const ledgerNms = resolveLedgerNames(config);
+                        const srcIncomeBases = {};
+                        for (const sid of sourceIds) {
+                            if (ledgerNms.length) {
+                                srcIncomeBases[sid] = Math.abs(getLedgerAmountMulti(sid, ledgerNms, from, to));
+                            } else {
+                                const pre = preAlloc[sid];
+                                srcIncomeBases[sid] = (pre?.directIncome || pre?.revenue || 0);
+                            }
+                        }
+
+                        pl.columns.forEach((col, ci) => {
+                            const colIds = col._ids || [];
+                            let delta = 0;
+                            // Source companies: show as negative (expense added)
+                            for (const sid of sourceIds) {
+                                if (colIds.includes(sid)) {
+                                    delta -= (srcIncomeBases[sid] || 0) * pct;
+                                }
+                            }
+                            // Target company: show as positive (income received)
+                            if (colIds.includes(targetId)) {
+                                delta += sourceIds.reduce((s, sid) => s + (srcIncomeBases[sid] || 0) * pct, 0);
+                            }
+                            colAmounts[ci] = delta;
+                        });
+                        adjustmentLines.push({ key: lineKey, label: `Alloc: ${rule.rule_name}`, _allocation: true, _colAmounts: colAmounts });
+                    }
+                }
+
+                // Adjusted net profit per column = original NP + sum of all allocation deltas
+                const adjustedNP = {};
+                pl.columns.forEach((col, ci) => {
+                    const colIds = col._ids || [];
+                    // Start with original (pre-allocation) net profit
+                    const originalNP = colIds.reduce((s, cid) => {
+                        return s + (preAlloc[cid]?.netProfit || 0);
+                    }, 0);
+                    // Add all allocation adjustment deltas for this column
+                    const allocDelta = adjustmentLines.reduce((s, line) => {
+                        return s + (line._colAmounts[ci] || 0);
+                    }, 0);
+                    adjustedNP[ci] = originalNP + allocDelta;
+                });
+
+                pl._allocations = {
+                    applied: true,
+                    adjustmentLines,
+                    adjustedNP,
+                };
+            }
+        }
+
+        // Inject writeoff adjustment rows if dashboard-affecting writeoff rules exist
+        if (groupId && pl.columns) {
+            const woRules = getDashboardWriteoffRules(groupId);
+            if (woRules) {
+                const woLines = [];
+                for (const rule of woRules) {
+                    const ledgerNames = JSON.parse(rule.ledger_names || '[]');
+                    if (!ledgerNames.length) continue;
+                    const companyIds = JSON.parse(rule.company_ids || '[]');
+                    const targetIds = companyIds.length ? companyIds : (rule.company_id ? [rule.company_id] : []);
+
+                    const colAmounts = {};
+                    pl.columns.forEach((col, ci) => {
+                        const colIds = col._ids || [];
+                        let delta = 0;
+                        for (const cid of targetIds) {
+                            if (colIds.includes(cid)) {
+                                const amt = resolveWriteoffAmount(rule, cid, ledgerNames, from, to);
+                                delta += rule.rule_type === 'expense_addback' ? amt : -amt;
+                            }
+                        }
+                        colAmounts[ci] = delta;
+                    });
+                    const typeLabel = rule.rule_type === 'expense_addback' ? 'Add-back' : 'Deduction';
+                    woLines.push({
+                        key: `wo_${rule.id}`,
+                        label: `${typeLabel}: ${rule.rule_name}`,
+                        _writeoff: true,
+                        _colAmounts: colAmounts,
+                    });
+                }
+
+                if (woLines.length) {
+                    // Compute writeoff-adjusted NP (stacks on top of allocation adjustments if present)
+                    const baseNP = pl._allocations?.adjustedNP || {};
+                    const woAdjustedNP = {};
+                    pl.columns.forEach((col, ci) => {
+                        const colIds = col._ids || [];
+                        // Start from allocation-adjusted NP if available, otherwise original NP
+                        let npBase;
+                        if (baseNP[ci] !== undefined) {
+                            npBase = baseNP[ci];
+                        } else {
+                            npBase = colIds.reduce((s, cid) => {
+                                const colData = col.data || {};
+                                return s + (colData.netProfit || 0);
+                            }, 0);
+                            // Fallback: compute from column data
+                            if (col.data) npBase = col.data.netProfit || 0;
+                        }
+                        const woDelta = woLines.reduce((s, line) => s + (line._colAmounts[ci] || 0), 0);
+                        woAdjustedNP[ci] = npBase + woDelta;
+                    });
+
+                    pl._writeoffs = {
+                        applied: true,
+                        adjustmentLines: woLines,
+                        adjustedNP: woAdjustedNP,
+                    };
+                }
+            }
+        }
+
+        res.json(pl);
+    } catch (err) {
+        console.error('P&L error:', err);
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// Balance Sheet (grouped by primary BS groups)
+app.get('/api/reports/balance-sheet', (req, res) => {
+    const ids = resolveIds(req);
+    if (!ids) return res.status(400).json({ error: 'No companies selected' });
+    const to = req.query.toDate || '2025-03-31';
+    try {
+        const lgMap = buildLedgerGroupMap(ids);
+
+        // Get all BS groups with their hierarchy
+        const bsGroups = db.prepare(
+            `SELECT DISTINCT group_name, parent_group, dr_cr
+             FROM account_groups WHERE company_id IN (${idPh(ids)}) AND bs_pl = 'BS'`
+        ).all(...ids);
+
+        // Standard Tally BS primary groups
+        const BS_SECTIONS = [
+            { key: 'capital',       label: 'Capital Account',     parent: 'Capital Account',       side: 'liability' },
+            { key: 'reserves',      label: 'Reserves & Surplus',  parent: 'Reserves & Surplus',    side: 'liability' },
+            { key: 'currentLiab',   label: 'Current Liabilities', parent: 'Current Liabilities',   side: 'liability' },
+            { key: 'securedLoans',  label: 'Secured Loans',       parent: 'Secured Loans',         side: 'liability' },
+            { key: 'unsecuredLoans',label: 'Unsecured Loans',     parent: 'Unsecured Loans',       side: 'liability' },
+            { key: 'fixedAssets',   label: 'Fixed Assets',        parent: 'Fixed Assets',          side: 'asset' },
+            { key: 'investments',   label: 'Investments',         parent: 'Investments',           side: 'asset' },
+            { key: 'currentAssets', label: 'Current Assets',      parent: 'Current Assets',        side: 'asset' },
+            { key: 'cashInHand',    label: 'Cash-in-Hand',        parent: 'Cash-in-Hand',          side: 'asset' },
+            { key: 'bankAccounts',  label: 'Bank Accounts',       parent: 'Bank Accounts',         side: 'asset' },
+            { key: 'sundryDebtors', label: 'Sundry Debtors',      parent: 'Sundry Debtors',        side: 'asset' },
+            { key: 'sundryCreditors',label: 'Sundry Creditors',   parent: 'Sundry Creditors',      side: 'liability' },
+            { key: 'stockInHand',   label: 'Stock-in-Hand',       parent: 'Stock-in-Hand',         side: 'asset' },
+        ];
+
+        const sections = [];
+        let totalAssets = 0, totalLiabilities = 0;
+
+        for (const sec of BS_SECTIONS) {
+            const groups = getGroupTree(ids, sec.parent);
+            if (!groups.length) continue;
+            const closing = computeBSClosing(ids, to, groups, null, lgMap);
+            // BS convention: assets are debit (negative in Tally), liabilities are credit (positive)
+            const amount = sec.side === 'asset' ? -closing : closing;
+            if (Math.abs(amount) < 0.01) continue; // skip zero sections
+            sections.push({ label: sec.label, amount, side: sec.side, key: sec.key });
+            if (sec.side === 'asset') totalAssets += amount;
+            else totalLiabilities += amount;
+        }
+
+        // Add P&L (Profit) to liabilities side
+        const kpi = computeKPIData(ids, getYTDStart(to), to);
+        if (Math.abs(kpi.netProfit) > 0.01) {
+            sections.push({ label: 'Profit & Loss A/c', amount: kpi.netProfit, side: 'liability', key: 'pnl' });
+            totalLiabilities += kpi.netProfit;
+        }
+
+        res.json({
+            asOfDate: to,
+            sections,
+            totalAssets,
+            totalLiabilities,
+        });
+    } catch (err) {
+        console.error('BS error:', err);
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// Cash Flow Statement (indirect method)
+app.get('/api/reports/cash-flow', (req, res) => {
+    const ids = resolveIds(req);
+    if (!ids) return res.status(400).json({ error: 'No companies selected' });
+    const from = req.query.fromDate || '2024-04-01';
+    const to   = req.query.toDate   || '2025-03-31';
+    try {
+        const lgMap = buildLedgerGroupMap(ids);
+        const kpi = computeKPIData(ids, from, to);
+
+        // Opening & closing cash/bank
+        const cashGroups = getGroupTree(ids, 'Cash-in-Hand');
+        const bankGroups = getGroupTree(ids, 'Bank Accounts');
+        const allCashGroups = [...cashGroups, ...bankGroups];
+
+        const closingCash = kpi.cashBankBalance;
+
+        // Compute opening cash (as of from date - 1 day)
+        const fromDate = new Date(from + 'T00:00:00');
+        fromDate.setDate(fromDate.getDate() - 1);
+        const openingDate = fromDate.toISOString().split('T')[0];
+        const openingCashRaw = computeBSClosing(ids, openingDate, allCashGroups, null, lgMap);
+        const openingCash = -openingCashRaw;
+
+        // Operating Activities (indirect method)
+        const operating = [
+            { label: 'Net Profit', amount: kpi.netProfit },
+            { label: 'Add: Depreciation (non-cash)', amount: 0 }, // placeholder
+        ];
+
+        // Working capital changes
+        const sdGroups = getGroupTree(ids, 'Sundry Debtors');
+        const scGroups = getGroupTree(ids, 'Sundry Creditors');
+        const stockGroups = getGroupTree(ids, 'Stock-in-Hand');
+
+        const closingDebtors = -(computeBSClosing(ids, to, sdGroups, null, lgMap));
+        const openingDebtors = -(computeBSClosing(ids, openingDate, sdGroups, null, lgMap));
+        const closingCreditors = computeBSClosing(ids, to, scGroups, null, lgMap);
+        const openingCreditors = computeBSClosing(ids, openingDate, scGroups, null, lgMap);
+        const closingStockBal = -(computeBSClosing(ids, to, stockGroups, null, lgMap));
+        const openingStockBal = -(computeBSClosing(ids, openingDate, stockGroups, null, lgMap));
+
+        operating.push({ label: '(Inc)/Dec in Sundry Debtors', amount: openingDebtors - closingDebtors });
+        operating.push({ label: 'Inc/(Dec) in Sundry Creditors', amount: closingCreditors - openingCreditors });
+        operating.push({ label: '(Inc)/Dec in Stock', amount: openingStockBal - closingStockBal });
+
+        const operatingTotal = operating.reduce((s, r) => s + r.amount, 0);
+
+        // Investing Activities
+        const faGroups = getGroupTree(ids, 'Fixed Assets');
+        const invGroups = getGroupTree(ids, 'Investments');
+        const closingFA = -(computeBSClosing(ids, to, faGroups, null, lgMap));
+        const openingFA = -(computeBSClosing(ids, openingDate, faGroups, null, lgMap));
+        const closingInv = -(computeBSClosing(ids, to, invGroups, null, lgMap));
+        const openingInv = -(computeBSClosing(ids, openingDate, invGroups, null, lgMap));
+
+        const investing = [
+            { label: '(Purchase)/Sale of Fixed Assets', amount: openingFA - closingFA },
+            { label: '(Purchase)/Sale of Investments', amount: openingInv - closingInv },
+        ];
+        const investingTotal = investing.reduce((s, r) => s + r.amount, 0);
+
+        // Financing Activities
+        const slGroups = getGroupTree(ids, 'Secured Loans');
+        const ulGroups = getGroupTree(ids, 'Unsecured Loans');
+        const capGroups = getGroupTree(ids, 'Capital Account');
+
+        const closingSL = computeBSClosing(ids, to, slGroups, null, lgMap);
+        const openingSL = computeBSClosing(ids, openingDate, slGroups, null, lgMap);
+        const closingUL = computeBSClosing(ids, to, ulGroups, null, lgMap);
+        const openingUL = computeBSClosing(ids, openingDate, ulGroups, null, lgMap);
+        const closingCap = computeBSClosing(ids, to, capGroups, null, lgMap);
+        const openingCap = computeBSClosing(ids, openingDate, capGroups, null, lgMap);
+
+        const financing = [
+            { label: 'Inc/(Dec) in Secured Loans', amount: closingSL - openingSL },
+            { label: 'Inc/(Dec) in Unsecured Loans', amount: closingUL - openingUL },
+            { label: 'Inc/(Dec) in Capital', amount: closingCap - openingCap },
+        ];
+        const financingTotal = financing.reduce((s, r) => s + r.amount, 0);
+
+        const netChange = operatingTotal + investingTotal + financingTotal;
+
+        res.json({
+            period: { from, to },
+            operating, operatingTotal,
+            investing, investingTotal,
+            financing, financingTotal,
+            netChange,
+            openingCash,
+            closingCash,
+        });
+    } catch (err) {
+        console.error('CF error:', err);
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// ===== BUDGET / FORECAST ENDPOINTS =====
+
+const BUDGET_LINES = [
+    { key: 'revenue', label: 'Revenue (Sales)' },
+    { key: 'directIncome', label: 'Direct Income' },
+    { key: 'purchase', label: 'Purchase / COGS' },
+    { key: 'directExpenses', label: 'Direct Expenses' },
+    { key: 'indirectExpenses', label: 'Indirect Expenses' },
+    { key: 'indirectIncome', label: 'Indirect Income' },
+];
+
+// Get budget data for a group + fiscal year
+app.get('/api/budgets', (req, res) => {
+    const groupId = Number(req.query.groupId);
+    const year = req.query.year; // FY start year e.g. '2025' for FY 2025-26
+    if (!groupId) return res.json([]);
+    const fromMonth = `${year}-04`;
+    const toMonth = `${Number(year) + 1}-03`;
+    const rows = db.prepare(
+        `SELECT * FROM budgets WHERE group_id = ? AND period_month >= ? AND period_month <= ? AND company_id IS NULL ORDER BY period_month, line_item`
+    ).all(groupId, fromMonth, toMonth);
+    res.json(rows);
+});
+
+// Save/update budget entries (upsert)
+app.post('/api/budgets', (req, res) => {
+    const { groupId, entries } = req.body; // entries: [{ period_month, line_item, amount }]
+    if (!groupId || !entries || !entries.length) return res.status(400).json({ error: 'groupId and entries required' });
+
+    const upsert = db.prepare(`
+        INSERT INTO budgets (group_id, company_id, period_month, line_item, amount)
+        VALUES (?, NULL, ?, ?, ?)
+        ON CONFLICT(group_id, company_id, period_month, line_item)
+        DO UPDATE SET amount = excluded.amount, updated_at = CURRENT_TIMESTAMP
+    `);
+
+    const tx = db.transaction(() => {
+        for (const e of entries) {
+            upsert.run(groupId, e.period_month, e.line_item, Number(e.amount) || 0);
+        }
+    });
+    tx();
+    res.json({ success: true, count: entries.length });
+});
+
+// Budget vs Actual variance
+app.get('/api/budgets/variance', (req, res) => {
+    const groupId = Number(req.query.groupId);
+    const from = req.query.fromDate || '2025-04-01';
+    const to   = req.query.toDate   || '2026-03-31';
+    if (!groupId) return res.status(400).json({ error: 'groupId required' });
+
+    const ids = resolveGroupMemberIds(groupId);
+    if (!ids || !ids.length) return res.json({ lines: [] });
+
+    // Get actual KPIs for the period
+    const actual = computeKPIData(ids, from, to);
+
+    // Get budget totals for the period
+    const fromMonth = from.substring(0, 7);
+    const toMonth = to.substring(0, 7);
+    const budgetRows = db.prepare(
+        `SELECT line_item, SUM(amount) as total FROM budgets
+         WHERE group_id = ? AND company_id IS NULL AND period_month >= ? AND period_month <= ?
+         GROUP BY line_item`
+    ).all(groupId, fromMonth, toMonth);
+    const budgetMap = {};
+    budgetRows.forEach(r => { budgetMap[r.line_item] = r.total; });
+
+    const lines = BUDGET_LINES.map(bl => {
+        const actualVal = actual[bl.key] || 0;
+        const budgetVal = budgetMap[bl.key] || 0;
+        const variance = actualVal - budgetVal;
+        const variancePct = budgetVal ? (variance / Math.abs(budgetVal) * 100) : 0;
+        // For expenses, negative variance (actual < budget) is favorable
+        const isExpense = ['purchase', 'directExpenses', 'indirectExpenses'].includes(bl.key);
+        const favorable = isExpense ? variance <= 0 : variance >= 0;
+        return { key: bl.key, label: bl.label, actual: actualVal, budget: budgetVal, variance, variancePct, favorable };
+    });
+
+    // Add computed lines
+    const actGP = (actual.revenue || 0) + (actual.directIncome || 0) - (actual.purchase || 0) - (actual.directExpenses || 0);
+    const budGP = (budgetMap.revenue || 0) + (budgetMap.directIncome || 0) - (budgetMap.purchase || 0) - (budgetMap.directExpenses || 0);
+    lines.push({ key: 'grossProfit', label: 'Gross Profit', actual: actGP, budget: budGP, variance: actGP - budGP, variancePct: budGP ? ((actGP - budGP) / Math.abs(budGP) * 100) : 0, favorable: actGP >= budGP, bold: true });
+
+    const actNP = actual.netProfit || 0;
+    const budNP = budGP + (budgetMap.indirectIncome || 0) - (budgetMap.indirectExpenses || 0);
+    lines.push({ key: 'netProfit', label: 'Net Profit', actual: actNP, budget: budNP, variance: actNP - budNP, variancePct: budNP ? ((actNP - budNP) / Math.abs(budNP) * 100) : 0, favorable: actNP >= budNP, bold: true });
+
+    res.json({ period: { from, to }, lines });
+});
+
+// Download budget Excel template
+app.get('/api/budgets/template', async (req, res) => {
+    const groupId = Number(req.query.groupId);
+    const year = req.query.year || '2025';
+    const ExcelJS = require('exceljs');
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Budget');
+
+    // Header row
+    const months = [];
+    for (let m = 4; m <= 12; m++) months.push(`${year}-${String(m).padStart(2, '0')}`);
+    for (let m = 1; m <= 3; m++) months.push(`${Number(year) + 1}-${String(m).padStart(2, '0')}`);
+
+    ws.addRow(['Line Item', ...months.map(m => { const d = new Date(m + '-01'); return d.toLocaleDateString('en-IN', { month: 'short', year: '2-digit' }); })]);
+    ws.getRow(1).font = { bold: true };
+
+    BUDGET_LINES.forEach(bl => {
+        ws.addRow([bl.label, ...months.map(() => 0)]);
+    });
+
+    // Add a hidden row with keys for import
+    const keyRow = ws.addRow(['^KEYS^', ...months]);
+    keyRow.hidden = true;
+
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="Budget_Template_FY${year}-${(Number(year)+1).toString().slice(-2)}.xlsx"`);
+    await wb.xlsx.write(res);
+    res.end();
+});
+
+// Upload budget Excel
+app.post('/api/budgets/upload', multer({ storage: multer.memoryStorage() }).single('file'), async (req, res) => {
+    const groupId = Number(req.body.groupId);
+    if (!groupId || !req.file) return res.status(400).json({ error: 'groupId and file required' });
+
+    try {
+        const ExcelJS = require('exceljs');
+        const wb = new ExcelJS.Workbook();
+        await wb.xlsx.load(req.file.buffer);
+        const ws = wb.worksheets[0];
+
+        // Find months from header row
+        const headerRow = ws.getRow(1);
+        const months = [];
+        for (let c = 2; c <= headerRow.cellCount; c++) {
+            const v = headerRow.getCell(c).value;
+            if (v) months.push(String(v));
+        }
+
+        // Find keys row or use BUDGET_LINES order
+        let keyMap = BUDGET_LINES.map(bl => bl.key);
+        const lastRow = ws.getRow(ws.rowCount);
+        if (lastRow.getCell(1).value === '^KEYS^') {
+            // Template has hidden keys row - get months from it
+            months.length = 0;
+            for (let c = 2; c <= lastRow.cellCount; c++) {
+                const v = lastRow.getCell(c).value;
+                if (v) months.push(String(v));
+            }
+        }
+
+        // Parse data rows (skip header, skip keys row)
+        const entries = [];
+        const dataRowCount = lastRow.getCell(1).value === '^KEYS^' ? ws.rowCount - 1 : ws.rowCount;
+        for (let r = 2; r <= dataRowCount && r <= BUDGET_LINES.length + 1; r++) {
+            const row = ws.getRow(r);
+            const lineKey = keyMap[r - 2];
+            if (!lineKey) continue;
+            for (let c = 0; c < months.length; c++) {
+                const amount = Number(row.getCell(c + 2).value) || 0;
+                if (amount !== 0) {
+                    entries.push({ period_month: months[c], line_item: lineKey, amount });
+                }
+            }
+        }
+
+        if (!entries.length) return res.json({ success: true, count: 0, message: 'No budget data found in file' });
+
+        const upsert = db.prepare(`
+            INSERT INTO budgets (group_id, company_id, period_month, line_item, amount)
+            VALUES (?, NULL, ?, ?, ?)
+            ON CONFLICT(group_id, company_id, period_month, line_item)
+            DO UPDATE SET amount = excluded.amount, updated_at = CURRENT_TIMESTAMP
+        `);
+        const tx = db.transaction(() => { for (const e of entries) upsert.run(groupId, e.period_month, e.line_item, e.amount); });
+        tx();
+
+        res.json({ success: true, count: entries.length });
+    } catch (err) {
+        console.error('Budget upload error:', err);
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// ===== FORECAST (LivePlan-style ledger-level) =====
+
+const FORECAST_CATEGORIES = [
+    { key: 'revenue',          label: 'Revenue (Sales)',    groupFn: 'salesSet' },
+    { key: 'directIncome',     label: 'Direct Income',     groupFn: 'directIncomeSet' },
+    { key: 'purchase',         label: 'Purchase / COGS',   groupFn: 'purchaseSet' },
+    { key: 'directExpenses',   label: 'Direct Expenses',   groupFn: 'directExpenseSet' },
+    { key: 'indirectExpenses', label: 'Indirect Expenses',  groupFn: 'indirectDebit' },
+    { key: 'indirectIncome',   label: 'Indirect Income',    groupFn: 'indirectCredit' },
+];
+
+// Get forecast items + values for a group/category
+app.get('/api/forecast/items', (req, res) => {
+    const groupId = Number(req.query.groupId);
+    const category = req.query.category || 'revenue';
+    if (!groupId) return res.json([]);
+
+    const items = db.prepare(
+        'SELECT * FROM forecast_items WHERE group_id = ? AND category = ? ORDER BY sort_order, id'
+    ).all(groupId, category);
+
+    // Attach values + details for each item
+    const stmtValues = db.prepare('SELECT period_month, amount FROM forecast_values WHERE item_id = ? ORDER BY period_month');
+    let stmtDetails;
+    try { stmtDetails = db.prepare('SELECT period_month, quantity, rate FROM forecast_item_details WHERE item_id = ? ORDER BY period_month'); } catch(e) { stmtDetails = null; }
+
+    const result = items.map(item => ({
+        ...item,
+        values: stmtValues.all(item.id).reduce((m, v) => { m[v.period_month] = v.amount; return m; }, {}),
+        details: stmtDetails ? stmtDetails.all(item.id).reduce((m, d) => { m[d.period_month] = { quantity: d.quantity, rate: d.rate }; return m; }, {}) : {},
+    }));
+
+    res.json(result);
+});
+
+// Seed forecast items from top Tally ledgers
+app.post('/api/forecast/seed', (req, res) => {
+    const groupId = Number(req.body.groupId || req.query.groupId);
+    if (!groupId) return res.status(400).json({ error: 'groupId required' });
+
+    const ids = resolveGroupMemberIds(groupId);
+    if (!ids || !ids.length) return res.status(400).json({ error: 'No companies in group' });
+
+    const lgMap = buildLedgerGroupMap(ids);
+    const { directCredit, indirectCredit, directDebit, indirectDebit } = buildPLGroupSets(ids);
+    const salesSet = new Set(getGroupTree(ids, 'Sales Accounts'));
+    const purchaseSet = new Set(getGroupTree(ids, 'Purchase Accounts'));
+
+    // Compute directIncome = directCredit minus sales, directExpense = directDebit minus purchase
+    const directIncomeSet = new Set(directCredit); salesSet.forEach(g => directIncomeSet.delete(g));
+    const directExpenseSet = new Set(directDebit); purchaseSet.forEach(g => directExpenseSet.delete(g));
+
+    const from = getYTDStart(new Date().toISOString().split('T')[0]);
+    const to = new Date().toISOString().split('T')[0];
+    const tbLedgers = getLedgerFlowsTB(ids, from, to);
+
+    const categoryGroupMap = {
+        revenue: salesSet,
+        directIncome: directIncomeSet,
+        purchase: purchaseSet,
+        directExpenses: directExpenseSet,
+        indirectExpenses: indirectDebit,
+        indirectIncome: indirectCredit,
+    };
+
+    const upsert = db.prepare(`
+        INSERT OR IGNORE INTO forecast_items (group_id, category, item_name, is_custom, sort_order)
+        VALUES (?, ?, ?, 0, ?)
+    `);
+
+    let count = 0;
+    const tx = db.transaction(() => {
+        for (const [catKey, groupSet] of Object.entries(categoryGroupMap)) {
+            const negate = ['purchase', 'directExpenses', 'indirectExpenses'].includes(catKey);
+            const topLedgers = getTopLedgers(tbLedgers, lgMap, groupSet, 15, negate);
+            topLedgers.forEach((ledger, i) => {
+                const r = upsert.run(groupId, catKey, ledger.ledger_name, i);
+                if (r.changes) count++;
+            });
+        }
+    });
+    tx();
+
+    res.json({ success: true, count });
+});
+
+// Create a custom forecast item (with method)
+app.post('/api/forecast/items', (req, res) => {
+    const { groupId, category, item_name, forecast_method } = req.body;
+    if (!groupId || !category || !item_name) return res.status(400).json({ error: 'groupId, category, item_name required' });
+    const method = forecast_method || 'flat';
+    try {
+        const maxOrder = db.prepare('SELECT MAX(sort_order) as mx FROM forecast_items WHERE group_id = ? AND category = ?').get(groupId, category);
+        const result = db.prepare(
+            'INSERT INTO forecast_items (group_id, category, item_name, is_custom, sort_order, forecast_method) VALUES (?, ?, ?, 1, ?, ?)'
+        ).run(groupId, category, item_name.trim(), (maxOrder?.mx ?? -1) + 1, method);
+        res.json({ success: true, id: result.lastInsertRowid });
+    } catch (e) {
+        if (e.message.includes('UNIQUE')) return res.status(400).json({ error: 'Item already exists' });
+        throw e;
+    }
+});
+
+// Delete a forecast item
+app.delete('/api/forecast/items/:id', (req, res) => {
+    const id = Number(req.params.id);
+    db.prepare('DELETE FROM forecast_item_details WHERE item_id = ?').run(id);
+    db.prepare('DELETE FROM forecast_values WHERE item_id = ?').run(id);
+    db.prepare('DELETE FROM forecast_items WHERE id = ?').run(id);
+    res.json({ success: true });
+});
+
+// Save item details (qty/rate per month) + auto-compute amounts
+app.post('/api/forecast/item-details', (req, res) => {
+    const { item_id, details } = req.body; // details: [{ period_month, quantity, rate }]
+    if (!item_id || !details) return res.status(400).json({ error: 'item_id and details required' });
+
+    const upsertDetail = db.prepare(`
+        INSERT INTO forecast_item_details (item_id, period_month, quantity, rate)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(item_id, period_month)
+        DO UPDATE SET quantity = excluded.quantity, rate = excluded.rate, updated_at = CURRENT_TIMESTAMP
+    `);
+    const upsertValue = db.prepare(`
+        INSERT INTO forecast_values (item_id, period_month, amount)
+        VALUES (?, ?, ?)
+        ON CONFLICT(item_id, period_month)
+        DO UPDATE SET amount = excluded.amount, updated_at = CURRENT_TIMESTAMP
+    `);
+
+    const tx = db.transaction(() => {
+        for (const d of details) {
+            const qty = Number(d.quantity) || 0;
+            const rate = Number(d.rate) || 0;
+            const amount = qty * rate;
+            upsertDetail.run(item_id, d.period_month, qty, rate);
+            upsertValue.run(item_id, d.period_month, amount);
+        }
+    });
+    tx();
+    res.json({ success: true, count: details.length });
+});
+
+// Update forecast method for an item
+app.put('/api/forecast/items/:id/method', (req, res) => {
+    const id = Number(req.params.id);
+    const { forecast_method } = req.body;
+    db.prepare('UPDATE forecast_items SET forecast_method = ? WHERE id = ?').run(forecast_method || 'flat', id);
+    res.json({ success: true });
+});
+
+// Save/update forecast values (bulk)
+app.post('/api/forecast/values', (req, res) => {
+    const { values } = req.body; // [{ item_id, period_month, amount }]
+    if (!values || !values.length) return res.status(400).json({ error: 'values array required' });
+
+    const upsert = db.prepare(`
+        INSERT INTO forecast_values (item_id, period_month, amount)
+        VALUES (?, ?, ?)
+        ON CONFLICT(item_id, period_month)
+        DO UPDATE SET amount = excluded.amount, updated_at = CURRENT_TIMESTAMP
+    `);
+    const tx = db.transaction(() => { for (const v of values) upsert.run(v.item_id, v.period_month, Number(v.amount) || 0); });
+    tx();
+    res.json({ success: true, count: values.length });
+});
+
+// Variance: forecast vs actual per ledger
+app.get('/api/forecast/variance', (req, res) => {
+    const groupId = Number(req.query.groupId);
+    const category = req.query.category || 'revenue';
+    const from = req.query.fromDate || '2025-04-01';
+    const to   = req.query.toDate   || '2026-03-31';
+    if (!groupId) return res.json({ items: [] });
+
+    const ids = resolveGroupMemberIds(groupId);
+    if (!ids || !ids.length) return res.json({ items: [] });
+
+    // Get forecast items with budget totals
+    const items = db.prepare('SELECT * FROM forecast_items WHERE group_id = ? AND category = ? ORDER BY sort_order, id').all(groupId, category);
+    const fromMonth = from.substring(0, 7);
+    const toMonth = to.substring(0, 7);
+
+    // Get actual ledger flows from Tally
+    const lgMap = buildLedgerGroupMap(ids);
+    const tbLedgers = getLedgerFlowsTB(ids, from, to);
+    const actualMap = {};
+    for (const r of tbLedgers) {
+        const grp = lgMap[`${r.company_id}|${r.ledger_name}`];
+        if (grp) {
+            actualMap[r.ledger_name] = (actualMap[r.ledger_name] || 0) + Math.abs(r.total);
+        }
+    }
+
+    const isExpense = ['purchase', 'directExpenses', 'indirectExpenses'].includes(category);
+
+    const result = items.map(item => {
+        const budgetRow = db.prepare(
+            'SELECT SUM(amount) as total FROM forecast_values WHERE item_id = ? AND period_month >= ? AND period_month <= ?'
+        ).get(item.id, fromMonth, toMonth);
+        const budget = budgetRow?.total || 0;
+        const actual = actualMap[item.item_name] || 0;
+        const variance = actual - budget;
+        const variancePct = budget ? (variance / Math.abs(budget) * 100) : 0;
+        const favorable = isExpense ? variance <= 0 : variance >= 0;
+        return { id: item.id, item_name: item.item_name, budget, actual, variance, variancePct, favorable };
+    });
+
+    const totalBudget = result.reduce((s, r) => s + r.budget, 0);
+    const totalActual = result.reduce((s, r) => s + r.actual, 0);
+
+    res.json({ category, items: result, totalBudget, totalActual });
+});
 
 app.get('/api/reports/download', async (req, res) => {
     const format = req.query.format;
@@ -3145,6 +5202,21 @@ app.get('/api/upload/pharma-analytics', (req, res) => {
         res.status(500).json({ error: 'Pharma analytics failed: ' + err.message });
     }
 });
+
+// ===== MIGRATIONS =====
+// One-time: convert fixed allocation amounts from annual to monthly
+try {
+    const fixedRules = db.prepare("SELECT id, config FROM allocation_rules WHERE rule_type = 'fixed'").all();
+    for (const r of fixedRules) {
+        const cfg = JSON.parse(r.config || '{}');
+        if (cfg.amount && !cfg._migrated_monthly) {
+            cfg.amount = cfg.amount / 12;
+            cfg._migrated_monthly = true;
+            db.prepare("UPDATE allocation_rules SET config = ? WHERE id = ?").run(JSON.stringify(cfg), r.id);
+            console.log(`  Migrated fixed rule ${r.id}: annual ${cfg.amount * 12} → monthly ${cfg.amount}`);
+        }
+    }
+} catch (e) { console.error('Migration error:', e.message); }
 
 // ===== START SERVER =====
 const PORT = parseInt(getSetting('dashboard_port') || process.env.PORT || '3456');

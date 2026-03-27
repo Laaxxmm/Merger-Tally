@@ -327,7 +327,10 @@ function createSchema(db) {
         'dashboard_port': '3456',
         'dashboard_password': '',
         'lan_access': 'false',
-        'theme': 'dark'
+        'theme': 'dark',
+        'active_company_group': '',
+        'modules_toggle': 'off',
+        'location_tag_toggle': 'off'
     };
     for (const [key, value] of Object.entries(defaults)) {
         insertSetting.run(key, value);
@@ -438,6 +441,199 @@ function runMigrations(db) {
         for (const c of categories) insertCat.run(...c);
 
         console.log('[Migration M5] Created Excel upload tables and seeded categories.');
+    }
+
+    // Migration M6: Company Groups
+    const hasCompanyGroups = db.prepare(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='company_groups'"
+    ).get();
+    if (!hasCompanyGroups) {
+        db.exec(`
+            CREATE TABLE IF NOT EXISTS company_groups (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                name        TEXT NOT NULL UNIQUE,
+                description TEXT DEFAULT '',
+                created_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
+                updated_at  DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+
+            CREATE TABLE IF NOT EXISTS company_group_members (
+                group_id   INTEGER NOT NULL REFERENCES company_groups(id) ON DELETE CASCADE,
+                company_id INTEGER NOT NULL REFERENCES companies(id)      ON DELETE CASCADE,
+                PRIMARY KEY (group_id, company_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_cgm_group   ON company_group_members(group_id);
+            CREATE INDEX IF NOT EXISTS idx_cgm_company ON company_group_members(company_id);
+        `);
+        console.log('[Migration M6] Created company_groups and company_group_members tables.');
+    }
+
+    // Migration M7: Allocation Rules
+    const hasAllocationRules = db.prepare(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='allocation_rules'"
+    ).get();
+    if (!hasAllocationRules) {
+        db.exec(`
+            CREATE TABLE IF NOT EXISTS allocation_rules (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                group_id    INTEGER NOT NULL REFERENCES company_groups(id) ON DELETE CASCADE,
+                rule_name   TEXT NOT NULL,
+                rule_type   TEXT NOT NULL CHECK (rule_type IN ('ratio', 'fixed', 'percent_income')),
+                config      TEXT NOT NULL DEFAULT '{}',
+                is_active   INTEGER DEFAULT 1,
+                sort_order  INTEGER DEFAULT 0,
+                created_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
+                updated_at  DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE INDEX IF NOT EXISTS idx_alloc_group ON allocation_rules(group_id, is_active);
+        `);
+        console.log('[Migration M7] Created allocation_rules table.');
+    }
+    // Migration M8: Add affects_dashboard flag to allocation_rules
+    try {
+        const allocCols = db.prepare("PRAGMA table_info(allocation_rules)").all().map(c => c.name);
+        if (allocCols.length && !allocCols.includes('affects_dashboard')) {
+            db.exec("ALTER TABLE allocation_rules ADD COLUMN affects_dashboard INTEGER DEFAULT 0");
+            console.log('[Migration M8] Added affects_dashboard column to allocation_rules.');
+        }
+    } catch (e) { /* table may not exist yet */ }
+
+    // Migration M9: Budgets table
+    const hasBudgets = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='budgets'").get();
+    if (!hasBudgets) {
+        db.exec(`
+            CREATE TABLE IF NOT EXISTS budgets (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                group_id    INTEGER NOT NULL,
+                company_id  INTEGER,
+                period_month TEXT NOT NULL,
+                line_item   TEXT NOT NULL,
+                amount      REAL DEFAULT 0,
+                created_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
+                updated_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(group_id, company_id, period_month, line_item)
+            );
+            CREATE INDEX IF NOT EXISTS idx_budget_group ON budgets(group_id, period_month);
+        `);
+        console.log('[Migration M9] Created budgets table.');
+    }
+    // Migration M10: Forecast Items + Values (LivePlan-style ledger-level budgeting)
+    const hasForecastItems = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='forecast_items'").get();
+    if (!hasForecastItems) {
+        db.exec(`
+            CREATE TABLE IF NOT EXISTS forecast_items (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                group_id    INTEGER NOT NULL,
+                category    TEXT NOT NULL,
+                item_name   TEXT NOT NULL,
+                is_custom   INTEGER DEFAULT 0,
+                sort_order  INTEGER DEFAULT 0,
+                created_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(group_id, category, item_name)
+            );
+            CREATE TABLE IF NOT EXISTS forecast_values (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                item_id     INTEGER NOT NULL REFERENCES forecast_items(id) ON DELETE CASCADE,
+                period_month TEXT NOT NULL,
+                amount      REAL DEFAULT 0,
+                updated_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(item_id, period_month)
+            );
+            CREATE INDEX IF NOT EXISTS idx_fi_group ON forecast_items(group_id, category);
+            CREATE INDEX IF NOT EXISTS idx_fv_item ON forecast_values(item_id, period_month);
+        `);
+        console.log('[Migration M10] Created forecast_items + forecast_values tables.');
+    }
+    // Migration M11: Forecast methods + item details (qty/rate)
+    try {
+        const fiCols = db.prepare("PRAGMA table_info(forecast_items)").all().map(c => c.name);
+        if (fiCols.length && !fiCols.includes('forecast_method')) {
+            db.exec("ALTER TABLE forecast_items ADD COLUMN forecast_method TEXT DEFAULT 'flat'");
+            console.log('[Migration M11] Added forecast_method column.');
+        }
+    } catch (e) { /* table may not exist */ }
+
+    const hasFID = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='forecast_item_details'").get();
+    if (!hasFID) {
+        db.exec(`
+            CREATE TABLE IF NOT EXISTS forecast_item_details (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                item_id     INTEGER NOT NULL REFERENCES forecast_items(id) ON DELETE CASCADE,
+                period_month TEXT NOT NULL,
+                quantity    REAL DEFAULT 0,
+                rate        REAL DEFAULT 0,
+                updated_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(item_id, period_month)
+            );
+            CREATE INDEX IF NOT EXISTS idx_fid_item ON forecast_item_details(item_id, period_month);
+        `);
+        console.log('[Migration M11] Created forecast_item_details table.');
+    }
+
+    // Migration M12: Client Users (read-only dashboard access)
+    const hasClientUsers = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='client_users'").get();
+    if (!hasClientUsers) {
+        db.exec(`
+            CREATE TABLE client_users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT NOT NULL UNIQUE,
+                password_hash TEXT NOT NULL,
+                display_name TEXT DEFAULT '',
+                is_active INTEGER DEFAULT 1,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE client_company_access (
+                client_id INTEGER NOT NULL REFERENCES client_users(id) ON DELETE CASCADE,
+                company_id INTEGER NOT NULL,
+                PRIMARY KEY (client_id, company_id)
+            );
+            CREATE INDEX idx_cca_client ON client_company_access(client_id);
+        `);
+        console.log('[Migration M12] Created client_users and client_company_access tables.');
+    }
+
+    // ── M13: Write-off / Add-back rules ──
+    const hasWriteoffRules = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='writeoff_rules'").get();
+    if (!hasWriteoffRules) {
+        db.exec(`
+            CREATE TABLE writeoff_rules (
+                id               INTEGER PRIMARY KEY AUTOINCREMENT,
+                group_id         INTEGER NOT NULL REFERENCES company_groups(id) ON DELETE CASCADE,
+                rule_name        TEXT NOT NULL,
+                rule_type        TEXT NOT NULL CHECK (rule_type IN ('expense_addback', 'income_deduction')),
+                company_ids      TEXT NOT NULL DEFAULT '[]',
+                ledger_names     TEXT NOT NULL DEFAULT '[]',
+                config           TEXT NOT NULL DEFAULT '{}',
+                affects_dashboard INTEGER DEFAULT 1,
+                is_active        INTEGER DEFAULT 1,
+                sort_order       INTEGER DEFAULT 0,
+                created_at       DATETIME DEFAULT CURRENT_TIMESTAMP,
+                updated_at       DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE INDEX idx_writeoff_group ON writeoff_rules(group_id, is_active);
+        `);
+        console.log('[Migration M13] Created writeoff_rules table.');
+    } else {
+        // M13b: migrate old single company_id to company_ids + add config column
+        const cols = db.prepare("PRAGMA table_info(writeoff_rules)").all().map(c => c.name);
+        if (cols.includes('company_id') && !cols.includes('company_ids')) {
+            db.exec(`ALTER TABLE writeoff_rules ADD COLUMN company_ids TEXT NOT NULL DEFAULT '[]'`);
+            db.exec(`ALTER TABLE writeoff_rules ADD COLUMN config TEXT NOT NULL DEFAULT '{}'`);
+            // Migrate existing rows
+            const rows = db.prepare('SELECT id, company_id FROM writeoff_rules').all();
+            const upd = db.prepare('UPDATE writeoff_rules SET company_ids = ? WHERE id = ?');
+            for (const r of rows) upd.run(JSON.stringify([r.company_id]), r.id);
+            console.log('[Migration M13b] Migrated writeoff_rules to company_ids + config.');
+        } else if (!cols.includes('config')) {
+            db.exec(`ALTER TABLE writeoff_rules ADD COLUMN config TEXT NOT NULL DEFAULT '{}'`);
+            console.log('[Migration M13b] Added config column to writeoff_rules.');
+        }
+    }
+    // ── M14: Client feature toggles ──
+    const hasClientFeatures = db.prepare("SELECT COUNT(*) as cnt FROM pragma_table_info('client_users') WHERE name='features'").get();
+    if (!hasClientFeatures.cnt) {
+        db.exec("ALTER TABLE client_users ADD COLUMN features TEXT DEFAULT '{}'");
+        console.log('[Migration M14] Added features column to client_users.');
     }
 }
 

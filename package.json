@@ -9,6 +9,7 @@
     "setup-db": "node -e \"require('./src/backend/db/setup.js').initDatabase(); console.log('DB ready');\""
   },
   "dependencies": {
+    "bcryptjs": "^3.0.3",
     "better-sqlite3": "^11.0.0",
     "chart.js": "^4.5.1",
     "chartjs-node-canvas": "^5.0.0",
@@ -16,6 +17,7 @@
     "docx": "^9.6.1",
     "exceljs": "^4.4.0",
     "express": "^4.21.0",
+    "express-session": "^1.19.0",
     "fast-xml-parser": "^5.3.5",
     "multer": "^2.1.1",
     "node-cron": "^3.0.3",
