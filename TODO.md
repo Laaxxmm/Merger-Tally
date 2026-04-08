@@ -19,7 +19,6 @@
  Multi-Company          [####################] 100%  COMPLETE
  Pharma Analytics       [####################] 100%  COMPLETE
  Stock Analytics        [####################] 100%  COMPLETE
- Forecast Module        [####################] 100%  COMPLETE  (NEW v4.0)
  VCFO Tracker           [####################] 100%  COMPLETE
  Audit Compliance       [####################] 100%  COMPLETE
  Client Portal          [####################] 100%  COMPLETE
@@ -49,9 +48,9 @@
  |  | master.db          |  | clients/group_N.db  |  | Auto      |  |
  |  | - Settings         |  | - Trial Balance     |  | Migration |  |
  |  | - Companies        |  | - Vouchers          |  | - On 1st  |  |
- |  | - Groups           |  | - Forecasts         |  |   startup |  |
- |  | - Users            |  | - Budgets           |  | - Backup  |  |
- |  | - Audit/VCFO       |  | - Excel data        |  |   legacy  |  |
+ |  | - Groups           |  | - Budgets           |  |   startup |  |
+ |  | - Users            |  | - Excel data        |  | - Backup  |  |
+ |  | - Audit/VCFO       |  |                     |  |   legacy  |  |
  |  +--------------------+  +---------------------+  +-----------+  |
  |                                                                    |
  |  PROXY-BASED QUERY ROUTING          DATA MIGRATION                |
@@ -61,14 +60,6 @@
  |  | - Table name detection  |      | - Group delete          |     |
  |  | - Request-scoped client |      | - Standalone <-> group  |     |
  |  +-------------------------+      +-------------------------+     |
- |                                                                    |
- |  FORECAST MODULE (FC NAMESPACE)                                   |
- |  +------------------------------------------------------------+  |
- |  | 5 Top Tabs: Revenue, COGS, OpEx, Other Income, Other Exp   |  |
- |  | 10 Category Sub-Tabs per tab                                |  |
- |  | 4 Methods: Manual, Growth %, Recurring, Seasonal            |  |
- |  | Modal editors, P&L report, Overview dashboard               |  |
- |  +------------------------------------------------------------+  |
  |                                                                    |
  |  SYNC DUPLICATION PREVENTION                                      |
  |  - UNIQUE constraints (M24) on balance_sheet, bills_outstanding  |
@@ -210,7 +201,7 @@
                                     v
  Q2 2026 (CURRENT)
  +------------------------------------------------------------------+
- | v4.0  Per-client DB architecture + forecast module        DONE   |
+ | v4.0  Per-client DB architecture                          DONE   |
  | v4.1  PDF/Excel report parity with DOCX                  TODO   |
  | v4.2  Scheduled auto-sync + data validation               TODO   |
  +------------------------------------------------------------------+
@@ -242,7 +233,6 @@
 | Apr 2026 | Proxy-based query routing | 226+ db.prepare() calls — Proxy avoids refactoring every endpoint |
 | Apr 2026 | Auto-migration on startup | Zero manual effort; backup preserved as tallyvision_backup.db |
 | Apr 2026 | Actual clientDb for sync | Async safety — Proxy's _activeClientDb could change during await |
-| Apr 2026 | FC namespace for forecast | Replaces old inline JS; 5 tabs + 10 categories + 4 methods |
 | Mar 2026 | SQLite over PostgreSQL | Single-user desktop app, no network DB needed |
 | Mar 2026 | No frontend framework | Single SPA, complexity doesn't warrant React/Vue |
 | Mar 2026 | In-memory TB engine | ~8ms query time vs ~200ms with complex SQL joins |

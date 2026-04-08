@@ -89,10 +89,7 @@ data/
 `vouchers`, `stock_summary`, `stock_item_ledger`, `bills_outstanding`,
 `cost_centres`, `cost_allocations`, `gst_entries`, `payroll_entries`, `sync_log`,
 `excel_uploads`, `excel_data`, `upload_categories`,
-`budgets`, `allocation_rules`,
-`forecast_items`, `forecast_values`, `forecast_item_details`,
-`forecast_recurring_details`, `forecast_personnel`, `forecast_assets`,
-`forecast_notes`, `forecast_initial_balances`, `forecast_scenarios`
+`budgets`, `allocation_rules`
 
 ### How Query Routing Works
 
@@ -172,9 +169,8 @@ server.js
 |   Company type/state/city/location filters on all endpoints
 |   resolveCompanyIds(), geographic P&L rollups
 |
-+-- Forecasting & Budgeting (~800 lines)
-|   /api/forecast/items, /values, /scenarios, /report/pnl
-|   /api/budgets, /budgets/variance, /budgets/upload
++-- Budgeting (~200 lines)
+|   /api/budgets, /budgets/upload
 |
 +-- Company Groups & Data Migration (~200 lines)
 |   CRUD for groups, members with dbManager.moveCompanyData()
@@ -219,7 +215,7 @@ DbManager class
 +-- getStandaloneDb(companyId)    # Returns/creates clients/standalone_{id}.db
 +-- resolveDbForCompany(cid)      # Looks up group membership, returns correct DB
 +-- moveCompanyData(cid, src, tgt)  # Migrates company rows between DBs
-+-- copyGroupData(gid, src, tgt)    # Migrates group-scoped data (forecasts, etc.)
++-- copyGroupData(gid, src, tgt)    # Migrates group-scoped data (budgets, etc.)
 +-- closeAll()                    # Closes all cached connections
 +-- _autoMigrate()                # One-time migration from single DB
 ```
@@ -229,7 +225,7 @@ DbManager class
 ```
 Split Schema:
 +-- createMasterSchema(db)        # 13 tables (settings, companies, groups, users, audit, vcfo)
-+-- createClientSchema(db)        # 28 tables (financial data, forecasts, budgets, uploads)
++-- createClientSchema(db)        # 20 tables (financial data, budgets, uploads)
 +-- runMasterMigrations(db)       # M1-M23 for master tables
 +-- runClientMigrations(db)       # M1-M24 for client tables
 +-- initMasterDatabase(dbPath)    # Create + schema + migrations
@@ -287,23 +283,14 @@ Dynamic section numbering: Sections auto-renumber based on available data.
 
 ### `src/frontend/dashboard.html` (~13,000 lines)
 
-Single-page application with **6 main panels:**
+Single-page application with **4 main panels:**
 
 ```
 Panel: overview     - KPIs, charts, trend, supplementary analytics
 Panel: tableView    - Trial Balance, AR/AP Ageing, Stock Summary
-Panel: forecast     - Budget/Forecast with FC namespace module
-Panel: variance     - Budget vs Actual variance analysis
 Panel: vcfo         - Virtual CFO action item tracker
 Panel: audit        - Compliance milestones & observations
 ```
-
-**FC Namespace Module** (lines ~8229-8726):
-- 5 top tabs: Revenue, COGS, OpEx, Other Income, Other Expenses
-- 10 category sub-tabs with editable forecast items
-- 4 methods: Manual, Growth %, Recurring, Seasonal
-- Modal editors for each method type
-- P&L report tab, Overview dashboard tab
 
 ---
 
@@ -398,7 +385,6 @@ extractor.runFullSync(...).then(results => {
 - **Proxy-based query routing** — 226+ db.prepare() calls work unchanged
 - **Data migration on group changes** — moveCompanyData() handles add/remove
 - **UNIQUE constraints (M24)** — balance_sheet + bills_outstanding duplication prevention
-- **Forecast module revamp** — FC namespace with 5 tabs, 10 categories, 4 methods
 - **INSERT OR IGNORE** on bills_outstanding sync
 - **Graceful shutdown** — closes all cached DB connections
 

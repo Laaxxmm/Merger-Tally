@@ -59,7 +59,7 @@ These tables are global — shared across all companies.
 +-----------------------------------------------+
 ```
 
-### Client DB (28 tables)
+### Client DB (20 tables)
 
 Each company group (or standalone company) has these tables in their own .db file.
 
@@ -88,18 +88,9 @@ Each company group (or standalone company) has these tables in their own .db fil
 |   excel_data           Parsed row data        |
 |   upload_categories    Category definitions   |
 +-----------------------------------------------+
-| FORECASTING & BUDGETING                       |
+| BUDGETING                                     |
 |   budgets              Budget records         |
 |   allocation_rules     Cost allocation rules  |
-|   forecast_items       Forecast line items    |
-|   forecast_values      Monthly values         |
-|   forecast_item_details Item details          |
-|   forecast_recurring_details  Recurring items |
-|   forecast_personnel   Personnel forecasts    |
-|   forecast_assets      Asset forecasts        |
-|   forecast_notes       Annotations            |
-|   forecast_initial_balances  Opening balances |
-|   forecast_scenarios   Scenario definitions   |
 +-----------------------------------------------+
 ```
 
@@ -113,12 +104,9 @@ COMPANY_SCOPED_TABLES (16 tables with company_id column):
   cost_centres, cost_allocations, gst_entries, payroll_entries, sync_log,
   excel_uploads, excel_data
 
-GROUP_SCOPED_TABLES (11 tables with group_id or item_id):
-  Used when migrating group-level data (forecasts, budgets).
-  budgets, allocation_rules,
-  forecast_items, forecast_values, forecast_item_details,
-  forecast_recurring_details, forecast_personnel, forecast_assets,
-  forecast_notes, forecast_initial_balances, forecast_scenarios
+GROUP_SCOPED_TABLES (2 tables with group_id or item_id):
+  Used when migrating group-level data (budgets).
+  budgets, allocation_rules
 ```
 
 ---
@@ -250,7 +238,7 @@ Step 3: Copy master-only tables (companies, settings, groups, users, audit, vcfo
 Step 4: For each company_group:
           Create clients/group_{id}.db
           Copy company-scoped data for each member
-          Copy group-scoped data (forecasts, budgets)
+          Copy group-scoped data (budgets)
 Step 5: For each ungrouped company:
           Create clients/standalone_{id}.db
           Copy company-scoped data

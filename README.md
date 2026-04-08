@@ -56,7 +56,7 @@ TallyVision combines real-time Tally financial data with supplementary Excel upl
 
 ```
 +------------------------------------------------------------------------+
-|  SIDEBAR:  TallyVision  |  Overview  Table  Forecast  Variance  VCFO   |
+|  SIDEBAR:  TallyVision  |  Overview  Table  VCFO                       |
 +------------------------------------------------------------------------+
 |  HEADER:  Tally Status  |  Group  Type  State  City  Location  |  Date |
 +------------------------------------------------------------------------+
@@ -122,16 +122,6 @@ data/
 | **Transparent Routing** | Proxy-based query routing — existing code unchanged |
 | **Group Data Migration** | Moving companies between groups auto-migrates data |
 | **UNIQUE Constraints** | Prevents data duplication on re-sync |
-
-### Forecast Module (v4.0)
-| Feature | Description |
-|---------|-------------|
-| **5 Top Tabs** | Revenue, COGS, OpEx, Other Income, Other Expenses |
-| **10 Category Sub-Tabs** | Sales, Services, Materials, Labor, Marketing, Payroll, etc. |
-| **4 Forecast Methods** | Manual, Growth %, Recurring, Seasonal |
-| **Modal Editors** | Add/edit items with method-specific forms |
-| **P&L Report** | Forecast P&L with monthly breakdown |
-| **Overview Dashboard** | Summary KPIs and charts |
 
 ### Virtual CFO (vCFO) Tracker
 | Feature | Description |
@@ -341,7 +331,6 @@ TallyVision_2.0/
          |    account_groups      |
          |    bills_outstanding   |
          |    stock_summary       |
-         |    forecast_*          |
          |    budgets             |
          |    excel_data          |
          +------------------------+
@@ -398,15 +387,10 @@ TallyVision_2.0/
 | POST | `/api/company-groups/:id/members/add` | Add company (migrates data) |
 | DELETE | `/api/company-groups/members/company/:id` | Remove company (migrates data) |
 
-### Forecasting & Budgeting
+### Budgeting
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET/POST | `/api/forecast/items` | Forecast line items CRUD |
-| POST | `/api/forecast/values` | Save forecast values |
-| GET | `/api/forecast/report/pnl` | Forecast P&L report |
-| GET/POST | `/api/forecast/scenarios` | Scenario management |
 | GET/POST | `/api/budgets` | Budget management |
-| GET | `/api/budgets/variance` | Budget vs Actual variance |
 
 ### Reports
 | Method | Endpoint | Description |

@@ -26,9 +26,6 @@ const CLIENT_TABLES = [
     'cost_centres', 'cost_allocations', 'gst_entries', 'payroll_entries', 'sync_log',
     'excel_uploads', 'excel_data', 'upload_categories',
     'budgets', 'allocation_rules',
-    'forecast_items', 'forecast_values', 'forecast_item_details',
-    'forecast_recurring_details', 'forecast_personnel', 'forecast_assets',
-    'forecast_notes', 'forecast_initial_balances', 'forecast_scenarios',
 ];
 
 // Tables with company_id column (subset of CLIENT_TABLES used in per-company copy)
@@ -42,9 +39,6 @@ const COMPANY_SCOPED_TABLES = [
 // Tables scoped by group_id (copied once per group, not per company)
 const GROUP_SCOPED_TABLES = [
     'budgets', 'allocation_rules',
-    'forecast_items', 'forecast_values', 'forecast_item_details',
-    'forecast_recurring_details', 'forecast_personnel', 'forecast_assets',
-    'forecast_notes', 'forecast_initial_balances', 'forecast_scenarios',
 ];
 
 class DbManager {
@@ -137,15 +131,13 @@ class DbManager {
     }
 
     /**
-     * Copy group-scoped data (forecasts, budgets, allocations) from source to target.
+     * Copy group-scoped data (budgets, allocations) from source to target.
      * Used during migration when a group's data lives in the old monolithic DB.
      */
     copyGroupData(groupId, sourceDb, targetDb) {
         const tx = targetDb.transaction(() => {
             for (const table of GROUP_SCOPED_TABLES) {
                 try {
-                    // forecast_values etc. are linked via item_id, not group_id directly
-                    // Handle tables with direct group_id
                     const cols = sourceDb.pragma(`table_info(${table})`).map(c => c.name);
                     if (cols.includes('group_id')) {
                         const rows = sourceDb.prepare(`SELECT * FROM ${table} WHERE group_id = ?`).all(groupId);
@@ -153,17 +145,6 @@ class DbManager {
                         const insertCols = cols.filter(c => c !== 'id');
                         const ph = insertCols.map(() => '?').join(',');
                         const ins = targetDb.prepare(`INSERT OR IGNORE INTO ${table} (${insertCols.join(',')}) VALUES (${ph})`);
-                        for (const row of rows) ins.run(...insertCols.map(c => row[c]));
-                    } else if (cols.includes('item_id')) {
-                        // Child tables of forecast_items — copy rows where item_id belongs to this group
-                        const itemIds = sourceDb.prepare('SELECT id FROM forecast_items WHERE group_id = ?').all(groupId).map(r => r.id);
-                        if (!itemIds.length) continue;
-                        const ph2 = itemIds.map(() => '?').join(',');
-                        const rows = sourceDb.prepare(`SELECT * FROM ${table} WHERE item_id IN (${ph2})`).all(...itemIds);
-                        if (!rows.length) continue;
-                        const insertCols = cols.filter(c => c !== 'id');
-                        const ph3 = insertCols.map(() => '?').join(',');
-                        const ins = targetDb.prepare(`INSERT OR IGNORE INTO ${table} (${insertCols.join(',')}) VALUES (${ph3})`);
                         for (const row of rows) ins.run(...insertCols.map(c => row[c]));
                     }
                 } catch (e) {
@@ -279,7 +260,7 @@ class DbManager {
                 }
             }
 
-            // Copy group-scoped data (forecasts, budgets, allocations)
+            // Copy group-scoped data (budgets, allocations)
             this.copyGroupData(group.id, legacyDb, clientDb);
 
             clientDb.close();

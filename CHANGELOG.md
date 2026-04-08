@@ -6,6 +6,12 @@ All notable changes to this project are documented in this file.
 
 ## [4.0.0] - April 2026
 
+### Removed
+- **Forecast module** — removed entirely (FC namespace, forecast tables, forecast endpoints, forecast UI panels)
+  - Removed tables: `forecast_items`, `forecast_values`, `forecast_item_details`, `forecast_recurring_details`, `forecast_personnel`, `forecast_assets`, `forecast_notes`, `forecast_initial_balances`, `forecast_scenarios`
+  - Removed all `/api/forecast/*` endpoints and variance analysis (`/api/budgets/variance`)
+  - Removed forecast and variance panels from dashboard
+
 ### Added
 - **Per-client database architecture** — each company group gets its own SQLite file
   - `master.db` for global tables (settings, companies, groups, users, audit, vcfo)
@@ -26,13 +32,6 @@ All notable changes to this project are documented in this file.
   - Deleting companies (data cleanup from correct client DB)
 - **UNIQUE constraints (M24)** on `balance_sheet` and `bills_outstanding`
   - Prevents data duplication on re-sync as safety net
-- **Forecast module revamp** — FC namespace in dashboard.html
-  - 5 top tabs: Revenue, COGS, OpEx, Other Income, Other Expenses
-  - 10 category sub-tabs per tab
-  - 4 forecast methods: Manual, Growth %, Recurring, Seasonal
-  - Modal editors with method-specific forms
-  - P&L report tab with monthly breakdown
-  - Overview dashboard with summary KPIs
 - **Graceful shutdown** — closes all cached DB connections on SIGINT/SIGTERM
 
 ### Changed
@@ -95,9 +94,8 @@ All notable changes to this project are documented in this file.
 - **Allocation Rules** — cost centre allocation engine
   - Fixed amount, percentage, and proportional rules
   - Per-group rule sets
-- **Budgeting** — budget management and variance analysis
+- **Budgeting** — budget management
   - Budget upload from Excel template
-  - Budget vs Actual variance report
 - **Cloud Publish** — stream data to cloud PostgreSQL instance
 - Multi-company geographic filters (Type/State/City/Location)
 - KPI card chevron arrows and click-through navigation
