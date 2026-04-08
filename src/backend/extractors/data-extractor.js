@@ -235,9 +235,12 @@ class DataExtractor {
 
     async extractTrialBalance(companyId, companyName, fromDate, toDate, forceResync = false) {
         const chunks = this.generateMonthChunks(fromDate, toDate); let total = 0;
-        // FIX-20: Force resync purges ALL stale TB data (removes corrupted April anomaly + old quarterly rows)
+        // FIX-20/FIX-PL: Force resync purges TB data ONLY within the sync date range.
+        // Previous blanket DELETE wiped ALL TB data for the company, destroying other FYs'
+        // data when syncing multiple FYs sequentially (e.g. FY 26-27 sync deleted FY 25-26 TB).
         if (forceResync) {
-            this.db.prepare('DELETE FROM trial_balance WHERE company_id = ?').run(companyId);
+            this.db.prepare('DELETE FROM trial_balance WHERE company_id = ? AND period_from >= ? AND period_to <= ?')
+                .run(companyId, fromDate, toDate);
         }
         for (let i = 0; i < chunks.length; i++) {
             const c = chunks[i];
@@ -333,7 +336,7 @@ class DataExtractor {
             'INSERT OR IGNORE INTO vouchers (company_id,date,voucher_type,voucher_number,ledger_name,amount,party_name,narration,sync_month) VALUES (?,?,?,?,?,?,?,?,?)'
         );
 
-        // ── Phase 1: Smart-skip check + DELETE stale data ─────────────────────────
+        // ── Phase 1: Smart-skip check — determine which months need re-fetch ──────
         const activeChunks = [];
         for (let i = 0; i < chunks.length; i++) {
             const c = chunks[i];
@@ -351,8 +354,6 @@ class DataExtractor {
                 }
             }
 
-            this.db.prepare('DELETE FROM vouchers WHERE company_id=? AND date >= ? AND date <= ?')
-                .run(companyId, c.from, c.to);
             activeChunks.push({ ...c, syncMonth });
         }
 
@@ -402,7 +403,10 @@ class DataExtractor {
             });
             if (!validRows.length) continue;
 
+            // DELETE + INSERT in same transaction — no data loss window
             this.db.transaction((vRows) => {
+                this.db.prepare('DELETE FROM vouchers WHERE company_id=? AND date >= ? AND date <= ?')
+                    .run(companyId, c.from, c.to);
                 for (const r of vRows) {
                     ins.run(companyId, parseTallyDate(r.date, c.from),
                         r.voucherType || '', r.voucherNumber || '',
@@ -448,7 +452,7 @@ class DataExtractor {
                 const xml = TEMPLATES['bills-outstanding'](this.formatTallyDate(toDate), nature, companyName);
                 const rows = await this.withRetry(() => this.fetchReport(xml), `Bills ${nature}`);
                 this.db.prepare('DELETE FROM bills_outstanding WHERE company_id=? AND as_on_date=? AND nature=?').run(companyId, toDate, nature);
-                const ins = this.db.prepare('INSERT INTO bills_outstanding (company_id,as_on_date,nature,bill_date,reference_number,outstanding_amount,party_name,overdue_days) VALUES (?,?,?,?,?,?,?,?)');
+                const ins = this.db.prepare('INSERT OR IGNORE INTO bills_outstanding (company_id,as_on_date,nature,bill_date,reference_number,outstanding_amount,party_name,overdue_days) VALUES (?,?,?,?,?,?,?,?)');
                 this.db.transaction((rows) => { for (const r of rows) ins.run(companyId, toDate, nature, this.parseDate(r.F01), this.cleanString(r.F02), this.parseNumber(r.F03), this.cleanString(r.F04), this.parseNumber(r.F05)); })(rows);
                 this.logSync(companyId, `bills-${nature}`, null, toDate, 'success', rows.length);
             } catch (e) { this.logSync(companyId, `bills-${nature}`, null, toDate, 'error', 0, e.message); }
@@ -538,7 +542,6 @@ class DataExtractor {
                 if (exists) continue;
             }
             this.onProgress({ step: 'gst', status: 'running', message: `GST Entries: ${c.label}` });
-            this.db.prepare('DELETE FROM gst_entries WHERE company_id=? AND sync_month=?').run(companyId, syncMonth);
             try {
                 const xml = TEMPLATES['daybook'](this.formatTallyDate(c.from), this.formatTallyDate(c.to), companyName);
                 const rows = await this.withRetry(() => this.fetchVoucherCollection(xml), `GST ${c.label}`);
@@ -552,15 +555,19 @@ class DataExtractor {
                     voucherMap.get(key).totalAmt += Math.abs(r.amount);
                 }
 
+                // DELETE + INSERT in same transaction — no data loss on failure
+                const monthTotal = [];
                 this.db.transaction((entries) => {
+                    this.db.prepare('DELETE FROM gst_entries WHERE company_id=? AND sync_month=?').run(companyId, syncMonth);
                     for (const [, v] of entries) {
                         const d = parseTallyDate(v.date, c.from);
                         if (d >= c.from && d <= c.to) {
                             insGst.run(companyId, d, v.voucherType, v.voucherNumber || '', v.partyName || '', v.totalAmt, syncMonth);
-                            total++;
+                            monthTotal.push(1);
                         }
                     }
                 })(voucherMap);
+                total += monthTotal.length;
             } catch (e) {
                 console.warn(`[GST ${c.label}] ${e.message}`);
             }
@@ -701,6 +708,8 @@ class DataExtractor {
             ['groups',        () => this.extractChartOfAccounts(companyId, companyName)],
             ['ledgers',       () => this.extractLedgers(companyId, companyName)],
             ['trialBalance',  () => this.extractTrialBalance(companyId, companyName, fromDate, toDate, forceResync)],
+            ['profitLoss',    () => this.extractProfitLoss(companyId, companyName, fromDate, toDate)],
+            ['balanceSheet',  () => this.extractBalanceSheet(companyId, companyName, toDate)],
             ['stockSummary',  () => this.extractStockSummary(companyId, companyName, fromDate, toDate, forceResync)],
             ['vouchers',      () => this.extractVouchers(companyId, companyName, fromDate, toDate, forceResync)],
             ['bills',         () => this.extractBillsOutstanding(companyId, companyName, toDate)],
@@ -716,11 +725,11 @@ class DataExtractor {
             catch (e) { results.errors.push(`${name}: ${e.message}`); }
         }
 
-        this.db.prepare('UPDATE companies SET last_full_sync_at=?, sync_from_date=?, sync_to_date=? WHERE id=?')
-            .run(new Date().toISOString(), fromDate, toDate, companyId);
-
         results.durationMs = Date.now() - start;
         results.success = results.errors.length === 0;
+
+        // Note: companies table lives in masterDb — the caller (server.js sync handler)
+        // is responsible for updating last_full_sync_at after a successful sync.
         this.onProgress({ step: 'complete', status: results.success ? 'done' : 'partial', message: `Done in ${Math.round(results.durationMs/1000)}s`, results });
         return results;
     }

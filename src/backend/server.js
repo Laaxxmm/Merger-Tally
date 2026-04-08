@@ -12,6 +12,7 @@ const fs = require('fs');
 const multer = require('multer');
 const { v4: uuidv4 } = require('uuid');
 const { initDatabase, getDbPath, DB_DIR } = require('./db/setup');
+const { DbManager } = require('./db/db-manager');
 const { TallyConnector } = require('./tally-connector');
 const { DataExtractor } = require('./extractors/data-extractor');
 
@@ -89,8 +90,112 @@ app.use('/api', (req, res, next) => {
     next();
 });
 
-// Initialize database
-const db = initDatabase();
+// Initialize database — per-client architecture
+const dbManager = new DbManager(DB_DIR);
+const masterDb = dbManager.getMasterDb();
+
+/**
+ * Request-local client DB. Set by middleware before each handler.
+ * All existing `db.prepare(...)` calls are routed through a Proxy that
+ * sends client-table queries to _activeClientDb and master-table queries to masterDb.
+ * Since Node.js is single-threaded and better-sqlite3 is synchronous, this is safe.
+ */
+let _activeClientDb = null;
+
+// Tables that live in client DBs (used for query routing)
+const CLIENT_TABLE_NAMES = new Set([
+    'account_groups', 'ledgers', 'trial_balance', 'profit_loss', 'balance_sheet',
+    'vouchers', 'stock_summary', 'stock_item_ledger', 'bills_outstanding',
+    'cost_centres', 'cost_allocations', 'gst_entries', 'payroll_entries', 'sync_log',
+    'excel_uploads', 'excel_data', 'upload_categories',
+    'budgets', 'allocation_rules',
+    'forecast_items', 'forecast_values', 'forecast_item_details',
+    'forecast_recurring_details', 'forecast_personnel', 'forecast_assets',
+    'forecast_notes', 'forecast_initial_balances', 'forecast_scenarios',
+]);
+
+/** Check if a SQL query targets a client table */
+function _isClientQuery(sql) {
+    const normalized = sql.toLowerCase().replace(/[\r\n]+/g, ' ');
+    for (const t of CLIENT_TABLE_NAMES) {
+        // Match table name after FROM, INTO, UPDATE, JOIN, or table name at start
+        if (normalized.includes(t)) return true;
+    }
+    return false;
+}
+
+/**
+ * Smart DB proxy: routes queries to masterDb or _activeClientDb based on table names.
+ * This allows ALL existing `db.prepare(...)` calls to work unchanged.
+ */
+const db = new Proxy(masterDb, {
+    get(target, prop) {
+        if (prop === 'prepare') {
+            return function(sql) {
+                const useClient = _isClientQuery(sql) && _activeClientDb;
+                return useClient ? _activeClientDb.prepare(sql) : masterDb.prepare(sql);
+            };
+        }
+        if (prop === 'exec') {
+            return function(sql) {
+                const useClient = _isClientQuery(sql) && _activeClientDb;
+                return useClient ? _activeClientDb.exec(sql) : masterDb.exec(sql);
+            };
+        }
+        if (prop === 'transaction') {
+            return function(fn) {
+                // Transactions go to the active client DB if one is set
+                const target = _activeClientDb || masterDb;
+                return target.transaction(fn);
+            };
+        }
+        if (prop === 'pragma') {
+            return function(...args) { return masterDb.pragma(...args); };
+        }
+        // For any other property, return from masterDb
+        const val = masterDb[prop];
+        return typeof val === 'function' ? val.bind(masterDb) : val;
+    }
+});
+
+/**
+ * Middleware: resolve and set the active client DB for each API request.
+ * Must run BEFORE any handler that touches client data.
+ */
+app.use('/api', (req, res, next) => {
+    _activeClientDb = null; // reset
+    const groupId = Number(req.query.groupId || req.body?.groupId);
+    if (groupId) {
+        _activeClientDb = dbManager.getClientDb(groupId);
+        return next();
+    }
+    const companyId = Number(req.query.companyId || req.body?.companyId);
+    if (companyId) {
+        _activeClientDb = dbManager.resolveDbForCompany(companyId);
+        return next();
+    }
+    const csvIds = req.query.companyIds || req.body?.companyIds;
+    if (csvIds) {
+        const first = Number(String(csvIds).split(',')[0]);
+        if (first) _activeClientDb = dbManager.resolveDbForCompany(first);
+    }
+    next();
+});
+
+/**
+ * Get the correct client DB for a request (explicit, for cases like sync).
+ */
+function getClientDb(req) {
+    const groupId = Number(req.query.groupId || req.body?.groupId);
+    if (groupId) return dbManager.getClientDb(groupId);
+    const companyId = Number(req.query.companyId || req.body?.companyId);
+    if (companyId) return dbManager.resolveDbForCompany(companyId);
+    return _activeClientDb || masterDb;
+}
+
+function getClientDbForGroup(groupId) {
+    return dbManager.getClientDb(groupId);
+}
 
 // File upload setup
 const UPLOAD_DIR = path.join(DB_DIR, 'uploads');
@@ -175,9 +280,10 @@ function resolveIds(req) {
     if (groupId) {
         const groupMemberIds = resolveGroupMemberIds(Number(groupId));
         if (!groupMemberIds) return null;
-        if (state !== undefined || city !== undefined || location !== undefined || type !== undefined) {
+        const hasActiveGeoFilter = (state && state !== '') || (city && city !== '') || (location && location !== '') || (type && type !== 'All' && type !== '');
+        if (hasActiveGeoFilter) {
             const filtered = resolveCompanyIds(state || '', city || '', location || '', type || 'All', groupMemberIds);
-            ids = filtered.length ? filtered : groupMemberIds;
+            ids = filtered.length ? filtered : [-1]; // -1 = no match → empty results (don't fall back to all)
         } else {
             ids = groupMemberIds;
         }
@@ -334,6 +440,24 @@ function getTBSupplement(ids, from, to) {
                 AND t2.period_from = t.period_from
                 AND t2.period_to < t.period_to
           )
+        GROUP BY company_id, ledger_name, group_name
+    `).all(...ids, from, to);
+}
+
+/**
+ * FIX-PL: Fallback to profit_loss table when voucher+TB yields near-zero P&L.
+ * The profit_loss table is synced directly from Tally's P&L report and contains
+ * ledger-level data. Sign convention: positive = credit (revenue), negative = debit (expense).
+ * NOTE: The table may also contain BS items — caller must filter by P&L group sets.
+ */
+function getPLFallback(ids, from, to) {
+    return db.prepare(`
+        SELECT company_id, ledger_name, group_name, SUM(amount) as amount
+        FROM profit_loss
+        WHERE company_id IN (${idPh(ids)})
+          AND period_from >= ?
+          AND period_to   <= ?
+          AND group_name IS NOT NULL
         GROUP BY company_id, ledger_name, group_name
     `).all(...ids, from, to);
 }
@@ -574,6 +698,41 @@ app.get('/api/tally/companies', async (req, res) => {
     }
 });
 
+// Enriched companies: Tally list cross-referenced with DB sync status
+app.get('/api/tally/companies-enriched', async (req, res) => {
+    try {
+        const host = getSetting('tally_host') || 'localhost';
+        const port = parseInt(getSetting('tally_port') || '9000');
+        const tally = new TallyConnector({ host, port });
+        const tallyCompanies = await tally.getCompanies();
+
+        // Build a map of DB companies by name
+        const dbRows = db.prepare('SELECT id, name, last_full_sync_at, sync_from_date, sync_to_date, state, city, location, entity_type FROM companies WHERE is_active=1').all();
+        const dbMap = new Map();
+        for (const r of dbRows) dbMap.set(r.name, r);
+
+        const enriched = tallyCompanies.map(tc => {
+            const dbRec = dbMap.get(tc.name) || {};
+            return {
+                name: tc.name,
+                fyFrom: tc.fyFrom,
+                fyTo: tc.fyTo,
+                dbCompanyId: dbRec.id || null,
+                lastFullSyncAt: dbRec.last_full_sync_at || null,
+                syncFromDate: dbRec.sync_from_date || null,
+                syncToDate: dbRec.sync_to_date || null,
+                state: dbRec.state || '',
+                city: dbRec.city || '',
+                location: dbRec.location || '',
+                entity_type: dbRec.entity_type || ''
+            };
+        });
+        res.json({ companies: enriched });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
 // ===== SYNC MANAGEMENT =====
 
 app.post('/api/sync/start', async (req, res) => {
@@ -585,9 +744,10 @@ app.post('/api/sync/start', async (req, res) => {
     }
 
     db.prepare('INSERT OR IGNORE INTO companies (name) VALUES (?)').run(companyName);
-    // Save geographic metadata
+    // Save geographic metadata — only overwrite non-empty values; preserve existing when blank/missing
+    const existing = db.prepare('SELECT state, city, location, entity_type FROM companies WHERE name=?').get(companyName) || {};
     db.prepare('UPDATE companies SET state=?, city=?, location=?, entity_type=? WHERE name=?')
-        .run(state || '', city || '', location || '', entity_type || '', companyName);
+        .run(state || existing.state || '', city || existing.city || '', location || existing.location || '', entity_type || existing.entity_type || '', companyName);
     const company = db.prepare('SELECT * FROM companies WHERE name = ?').get(companyName);
 
     syncInProgress = true;
@@ -596,7 +756,10 @@ app.post('/api/sync/start', async (req, res) => {
     const host = getSetting('tally_host') || 'localhost';
     const port = parseInt(getSetting('tally_port') || '9000');
 
-    const extractor = new DataExtractor(db, {
+    // Pass the actual client DB (not the Proxy) to DataExtractor.
+    // This avoids async routing issues — _activeClientDb could change during await.
+    const clientDb = dbManager.resolveDbForCompany(company.id);
+    const extractor = new DataExtractor(clientDb, {
         host, port,
         onProgress: (p) => { syncProgress = p; }
     });
@@ -615,6 +778,11 @@ app.post('/api/sync/start', async (req, res) => {
 
     extractor.runFullSync(company.id, companyName, fromDate, toDate, { forceResync: !!forceResync, syncModules })
         .then(results => {
+            // Update companies table in masterDb (not clientDb — companies is a master table)
+            if (results.success) {
+                masterDb.prepare('UPDATE companies SET last_full_sync_at=?, sync_from_date=?, sync_to_date=? WHERE id=?')
+                    .run(new Date().toISOString(), fromDate, toDate, company.id);
+            }
             syncInProgress = false;
             syncProgress = { step: 'complete', status: 'done', results };
         })
@@ -725,6 +893,35 @@ function computeKPIData(ids, from, to) {
         else if (indirectCredit.has(r.group_name)) allICFlow += Math.max(0, (cr - dr) - vs);
     }
 
+    // FIX-PL: Fallback to profit_loss table when TB supplement has no P&L data.
+    // This handles companies where:
+    //   - Vouchers only capture party-side ledgers (Sundry Debtors), not P&L (GST SALES)
+    //   - Trial balance wasn't synced for the requested date range (e.g. multi-FY data loss)
+    // Trigger: TB supplement returned 0 rows classified as P&L groups.
+    // Partial voucher data (e.g. Sales Returns mapped via lgMap) gives a misleading non-zero
+    // totalPLFlow, so we check TB supplement emptiness instead.
+    let usedPLFallback = false;
+    const tbSuppPLCount = tbSupp.filter(r => directCredit.has(r.group_name) || directDebit.has(r.group_name) ||
+                                              indirectCredit.has(r.group_name) || indirectDebit.has(r.group_name)).length;
+    if (tbSuppPLCount === 0) {
+        const plRows = getPLFallback(ids, from, to);
+        // Only use fallback if profit_loss has P&L-classified rows
+        const plPLRows = plRows.filter(r => directCredit.has(r.group_name) || directDebit.has(r.group_name) ||
+                                              indirectCredit.has(r.group_name) || indirectDebit.has(r.group_name));
+        if (plPLRows.length > 0) {
+            usedPLFallback = true;
+            allDCFlow = 0; allDDFlow = 0; allICFlow = 0; allIDFlow = 0;
+            for (const r of plPLRows) {
+                const amt = r.amount || 0;
+                // profit_loss sign: positive = credit (revenue/income), negative = debit (expense/purchase)
+                if      (directCredit.has(r.group_name))   allDCFlow += amt;
+                else if (directDebit.has(r.group_name))    allDDFlow += amt;
+                else if (indirectCredit.has(r.group_name)) allICFlow += amt;
+                else if (indirectDebit.has(r.group_name))  allIDFlow += amt;
+            }
+        }
+    }
+
     // COGS FIX: Include stock movement in Gross Profit
     // FIX: Per-company aggregation — each company may have different TB sync dates;
     // a single MAX(period_to) across all companies can miss companies at earlier dates.
@@ -766,17 +963,29 @@ function computeKPIData(ids, from, to) {
     // TB-corrected salesFlow / purchaseFlow for individual card display
     let salesFlowFull    = salesFlow;
     let purchaseFlowFull = purchaseFlow;
-    for (const r of tbSupp) {
-        if (!r.group_name) continue;
-        const dr = r.net_debit  || 0;
-        const cr = r.net_credit || 0;
-        const vs = voucherMap.get(`${r.company_id}|${r.ledger_name}`) || 0;
-        if (salesSet.has(r.group_name)) {
-            salesFlowFull += Math.max(0, (cr - dr) - vs);
-            salesFlowFull -= Math.max(0, (dr - cr) + vs);
-        } else if (purchaseSet.has(r.group_name)) {
-            purchaseFlowFull -= Math.max(0, (dr - cr) + vs);
-            purchaseFlowFull += Math.max(0, (cr - dr) - vs);
+
+    if (usedPLFallback) {
+        // When using P&L fallback, derive sales/purchase from allDCFlow/allDDFlow
+        salesFlowFull = 0; purchaseFlowFull = 0;
+        const plRows = getPLFallback(ids, from, to);
+        for (const r of plRows) {
+            const amt = r.amount || 0;
+            if (salesSet.has(r.group_name))    salesFlowFull += amt;
+            else if (purchaseSet.has(r.group_name)) purchaseFlowFull += amt;
+        }
+    } else {
+        for (const r of tbSupp) {
+            if (!r.group_name) continue;
+            const dr = r.net_debit  || 0;
+            const cr = r.net_credit || 0;
+            const vs = voucherMap.get(`${r.company_id}|${r.ledger_name}`) || 0;
+            if (salesSet.has(r.group_name)) {
+                salesFlowFull += Math.max(0, (cr - dr) - vs);
+                salesFlowFull -= Math.max(0, (dr - cr) + vs);
+            } else if (purchaseSet.has(r.group_name)) {
+                purchaseFlowFull -= Math.max(0, (dr - cr) + vs);
+                purchaseFlowFull += Math.max(0, (cr - dr) - vs);
+            }
         }
     }
 
@@ -1631,12 +1840,18 @@ app.post('/api/company-groups', (req, res) => {
         return res.status(409).json({ error: `A group named "${name.trim()}" already exists` });
 
     try {
-        const groupId = db.transaction(() => {
-            const info = db.prepare('INSERT INTO company_groups (name, description) VALUES (?, ?)').run(name.trim(), description || '');
-            const ins = db.prepare('INSERT OR IGNORE INTO company_group_members (group_id, company_id) VALUES (?, ?)');
+        const groupId = masterDb.transaction(() => {
+            const info = masterDb.prepare('INSERT INTO company_groups (name, description) VALUES (?, ?)').run(name.trim(), description || '');
+            const ins = masterDb.prepare('INSERT OR IGNORE INTO company_group_members (group_id, company_id) VALUES (?, ?)');
             for (const cid of companyIds) ins.run(info.lastInsertRowid, cid);
             return info.lastInsertRowid;
         })();
+        // Migrate each company's data into the new group DB
+        const targetDb = dbManager.getClientDb(groupId);
+        for (const cid of companyIds) {
+            const sourceDb = dbManager.getStandaloneDb(cid);
+            dbManager.moveCompanyData(cid, sourceDb, targetDb);
+        }
         res.status(201).json({ id: groupId, name: name.trim() });
     } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -1662,6 +1877,13 @@ app.delete('/api/company-groups/:id', (req, res) => {
     const id = Number(req.params.id);
     if (!db.prepare('SELECT id FROM company_groups WHERE id = ?').get(id))
         return res.status(404).json({ error: 'Group not found' });
+    // Move all member data to standalone DBs before deleting the group
+    const memberIds = masterDb.prepare('SELECT company_id FROM company_group_members WHERE group_id = ?').all(id).map(r => r.company_id);
+    const sourceDb = dbManager.getClientDb(id);
+    for (const cid of memberIds) {
+        const targetDb = dbManager.getStandaloneDb(cid);
+        dbManager.moveCompanyData(cid, sourceDb, targetDb);
+    }
     db.prepare('DELETE FROM company_groups WHERE id = ?').run(id);
     res.json({ success: true });
 });
@@ -1674,11 +1896,31 @@ app.put('/api/company-groups/:id/members', (req, res) => {
     if (!Array.isArray(companyIds) || companyIds.length === 0)
         return res.status(400).json({ error: 'companyIds array must be non-empty' });
     try {
-        db.transaction(() => {
-            db.prepare('DELETE FROM company_group_members WHERE group_id = ?').run(id);
-            const ins = db.prepare('INSERT OR IGNORE INTO company_group_members (group_id, company_id) VALUES (?, ?)');
+        const newSet = new Set(companyIds.map(Number));
+        const oldIds = masterDb.prepare('SELECT company_id FROM company_group_members WHERE group_id = ?').all(id).map(r => r.company_id);
+        const oldSet = new Set(oldIds);
+        const groupDb = dbManager.getClientDb(id);
+
+        // Companies removed from group → move data to standalone
+        for (const cid of oldIds) {
+            if (!newSet.has(cid)) {
+                const standaloneDb = dbManager.getStandaloneDb(cid);
+                dbManager.moveCompanyData(cid, groupDb, standaloneDb);
+            }
+        }
+        // Companies added to group → move data from standalone (or other group)
+        for (const cid of companyIds) {
+            if (!oldSet.has(cid)) {
+                const sourceDb = dbManager.resolveDbForCompany(cid);
+                dbManager.moveCompanyData(cid, sourceDb, groupDb);
+            }
+        }
+
+        masterDb.transaction(() => {
+            masterDb.prepare('DELETE FROM company_group_members WHERE group_id = ?').run(id);
+            const ins = masterDb.prepare('INSERT OR IGNORE INTO company_group_members (group_id, company_id) VALUES (?, ?)');
             for (const cid of companyIds) ins.run(id, cid);
-            db.prepare("UPDATE company_groups SET updated_at = ? WHERE id = ?").run(new Date().toISOString(), id);
+            masterDb.prepare("UPDATE company_groups SET updated_at = ? WHERE id = ?").run(new Date().toISOString(), id);
         })();
         res.json({ success: true });
     } catch (err) { res.status(500).json({ error: err.message }); }
@@ -1690,8 +1932,12 @@ app.post('/api/company-groups/:id/members/add', (req, res) => {
         return res.status(404).json({ error: 'Group not found' });
     const { companyId } = req.body;
     if (!companyId) return res.status(400).json({ error: 'companyId is required' });
-    db.prepare('INSERT OR IGNORE INTO company_group_members (group_id, company_id) VALUES (?, ?)').run(id, companyId);
-    db.prepare("UPDATE company_groups SET updated_at = ? WHERE id = ?").run(new Date().toISOString(), id);
+    // Move company data from its current DB to the group DB
+    const sourceDb = dbManager.resolveDbForCompany(companyId);
+    const targetDb = dbManager.getClientDb(id);
+    dbManager.moveCompanyData(companyId, sourceDb, targetDb);
+    masterDb.prepare('INSERT OR IGNORE INTO company_group_members (group_id, company_id) VALUES (?, ?)').run(id, companyId);
+    masterDb.prepare("UPDATE company_groups SET updated_at = ? WHERE id = ?").run(new Date().toISOString(), id);
     res.json({ success: true });
 });
 
@@ -1699,7 +1945,14 @@ app.post('/api/company-groups/:id/members/add', (req, res) => {
 app.delete('/api/company-groups/members/company/:companyId', (req, res) => {
     const companyId = Number(req.params.companyId);
     if (!companyId) return res.status(400).json({ error: 'Invalid companyId' });
-    const result = db.prepare('DELETE FROM company_group_members WHERE company_id = ?').run(companyId);
+    // Find which group this company belongs to and move its data to standalone
+    const membership = masterDb.prepare('SELECT group_id FROM company_group_members WHERE company_id = ?').get(companyId);
+    if (membership) {
+        const sourceDb = dbManager.getClientDb(membership.group_id);
+        const targetDb = dbManager.getStandaloneDb(companyId);
+        dbManager.moveCompanyData(companyId, sourceDb, targetDb);
+    }
+    const result = masterDb.prepare('DELETE FROM company_group_members WHERE company_id = ?').run(companyId);
     res.json({ success: true, removed: result.changes });
 });
 
@@ -2007,11 +2260,17 @@ app.delete('/api/admin/clients/:id', adminOnly, (req, res) => {
 app.delete('/api/companies/:id', (req, res) => {
     const id = Number(req.params.id);
     if (!id) return res.status(400).json({ error: 'Invalid company id' });
-    const company = db.prepare('SELECT id, name FROM companies WHERE id = ?').get(id);
+    const company = masterDb.prepare('SELECT id, name FROM companies WHERE id = ?').get(id);
     if (!company) return res.status(404).json({ error: 'Company not found' });
-    // Remove group memberships, then delete the company (cascade doesn't cover all tables)
-    db.prepare('DELETE FROM company_group_members WHERE company_id = ?').run(id);
-    db.prepare('DELETE FROM companies WHERE id = ?').run(id);
+    // Delete company data from its client DB
+    const { COMPANY_SCOPED_TABLES } = require('./db/db-manager');
+    const clientDb = dbManager.resolveDbForCompany(id);
+    for (const table of COMPANY_SCOPED_TABLES) {
+        try { clientDb.prepare(`DELETE FROM ${table} WHERE company_id = ?`).run(id); } catch (e) { /* skip */ }
+    }
+    // Remove group memberships, then delete the company from master
+    masterDb.prepare('DELETE FROM company_group_members WHERE company_id = ?').run(id);
+    masterDb.prepare('DELETE FROM companies WHERE id = ?').run(id);
     res.json({ success: true, deleted: company.name });
 });
 
@@ -2132,7 +2391,8 @@ app.post('/api/sync/stock-item-ledger', async (req, res) => {
     }
     const host = getSetting('tally_host') || 'localhost';
     const port = parseInt(getSetting('tally_port') || '9000');
-    const extractor = new DataExtractor(db, { host, port });
+    const clientDb = dbManager.resolveDbForCompany(Number(companyId));
+    const extractor = new DataExtractor(clientDb, { host, port });
     try {
         const count = await extractor.extractStockItemLedger(companyId, companyName, itemName, fromDate, toDate);
         res.json({ success: true, rowCount: count });
@@ -4117,31 +4377,69 @@ const FORECAST_CATEGORIES = [
     { key: 'indirectIncome',   label: 'Indirect Income',    groupFn: 'indirectCredit' },
 ];
 
+// ══════════════════════════════════════════════════════════════════
+// FORECAST MODULE V2
+// ══════════════════════════════════════════════════════════════════
+
+const FC_CATEGORIES = [
+    { key: 'revenue',       label: 'Revenue' },
+    { key: 'directCosts',   label: 'Direct Costs' },
+    { key: 'personnel',     label: 'Personnel' },
+    { key: 'expenses',      label: 'Expenses' },
+    { key: 'assets',        label: 'Assets' },
+    { key: 'taxes',         label: 'Taxes' },
+    { key: 'dividends',     label: 'Dividends' },
+    { key: 'cashFlowAssumptions', label: 'Cash Flow Assumptions' },
+    { key: 'initialBalances',     label: 'Initial Balances' },
+    { key: 'financing',     label: 'Financing' },
+];
+
+const FC_PNL_MAP = {
+    revenue:     'Revenue',
+    directCosts: 'Cost of Goods Sold',
+    personnel:   'Operating Expenses',
+    expenses:    'Operating Expenses',
+};
+
 // Get forecast items + values for a group/category
 app.get('/api/forecast/items', (req, res) => {
     const groupId = Number(req.query.groupId);
     const category = req.query.category || 'revenue';
+    const scenarioId = Number(req.query.scenarioId) || 1;
     if (!groupId) return res.json([]);
 
     const items = db.prepare(
-        'SELECT * FROM forecast_items WHERE group_id = ? AND category = ? ORDER BY sort_order, id'
-    ).all(groupId, category);
+        'SELECT * FROM forecast_items WHERE group_id = ? AND category = ? AND scenario_id = ? ORDER BY sort_order, id'
+    ).all(groupId, category, scenarioId);
 
-    // Attach values + details for each item
     const stmtValues = db.prepare('SELECT period_month, amount FROM forecast_values WHERE item_id = ? ORDER BY period_month');
     let stmtDetails;
     try { stmtDetails = db.prepare('SELECT period_month, quantity, rate FROM forecast_item_details WHERE item_id = ? ORDER BY period_month'); } catch(e) { stmtDetails = null; }
+    let stmtRecurring;
+    try { stmtRecurring = db.prepare('SELECT period_month, new_signups, churn_rate, charge_amount, active_subscribers, upfront_fee FROM forecast_recurring_details WHERE item_id = ? ORDER BY period_month'); } catch(e) { stmtRecurring = null; }
+    let stmtPersonnel;
+    try { stmtPersonnel = db.prepare('SELECT period_month, headcount, salary_per_head, burden_rate FROM forecast_personnel WHERE item_id = ? ORDER BY period_month'); } catch(e) { stmtPersonnel = null; }
 
-    const result = items.map(item => ({
-        ...item,
-        values: stmtValues.all(item.id).reduce((m, v) => { m[v.period_month] = v.amount; return m; }, {}),
-        details: stmtDetails ? stmtDetails.all(item.id).reduce((m, d) => { m[d.period_month] = { quantity: d.quantity, rate: d.rate }; return m; }, {}) : {},
-    }));
+    const result = items.map(item => {
+        const out = {
+            ...item,
+            config: (() => { try { return JSON.parse(item.config || '{}'); } catch { return {}; } })(),
+            values: stmtValues.all(item.id).reduce((m, v) => { m[v.period_month] = v.amount; return m; }, {}),
+            details: stmtDetails ? stmtDetails.all(item.id).reduce((m, d) => { m[d.period_month] = { quantity: d.quantity, rate: d.rate }; return m; }, {}) : {},
+        };
+        if (item.forecast_method === 'recurring' && stmtRecurring) {
+            out.recurring = stmtRecurring.all(item.id).reduce((m, d) => { m[d.period_month] = d; return m; }, {});
+        }
+        if (item.forecast_method === 'personnel' && stmtPersonnel) {
+            out.personnel = stmtPersonnel.all(item.id).reduce((m, d) => { m[d.period_month] = d; return m; }, {});
+        }
+        return out;
+    });
 
     res.json(result);
 });
 
-// Seed forecast items from top Tally ledgers
+// Seed forecast items from top Tally ledgers (v2 categories)
 app.post('/api/forecast/seed', (req, res) => {
     const groupId = Number(req.body.groupId || req.query.groupId);
     if (!groupId) return res.status(400).json({ error: 'groupId required' });
@@ -4153,8 +4451,6 @@ app.post('/api/forecast/seed', (req, res) => {
     const { directCredit, indirectCredit, directDebit, indirectDebit } = buildPLGroupSets(ids);
     const salesSet = new Set(getGroupTree(ids, 'Sales Accounts'));
     const purchaseSet = new Set(getGroupTree(ids, 'Purchase Accounts'));
-
-    // Compute directIncome = directCredit minus sales, directExpense = directDebit minus purchase
     const directIncomeSet = new Set(directCredit); salesSet.forEach(g => directIncomeSet.delete(g));
     const directExpenseSet = new Set(directDebit); purchaseSet.forEach(g => directExpenseSet.delete(g));
 
@@ -4162,46 +4458,46 @@ app.post('/api/forecast/seed', (req, res) => {
     const to = new Date().toISOString().split('T')[0];
     const tbLedgers = getLedgerFlowsTB(ids, from, to);
 
+    // Map to v2 categories
     const categoryGroupMap = {
-        revenue: salesSet,
-        directIncome: directIncomeSet,
-        purchase: purchaseSet,
-        directExpenses: directExpenseSet,
-        indirectExpenses: indirectDebit,
-        indirectIncome: indirectCredit,
+        revenue:     salesSet,
+        directCosts: purchaseSet,
+        expenses:    indirectDebit,
     };
 
     const upsert = db.prepare(`
-        INSERT OR IGNORE INTO forecast_items (group_id, category, item_name, is_custom, sort_order)
-        VALUES (?, ?, ?, 0, ?)
+        INSERT OR IGNORE INTO forecast_items (group_id, category, item_name, is_custom, sort_order, sub_category)
+        VALUES (?, ?, ?, 0, ?, ?)
     `);
 
     let count = 0;
     const tx = db.transaction(() => {
         for (const [catKey, groupSet] of Object.entries(categoryGroupMap)) {
-            const negate = ['purchase', 'directExpenses', 'indirectExpenses'].includes(catKey);
+            const negate = ['directCosts', 'expenses'].includes(catKey);
+            const subCat = catKey === 'revenue' ? 'revenue' : catKey === 'directCosts' ? 'direct_cost' : 'expense';
             const topLedgers = getTopLedgers(tbLedgers, lgMap, groupSet, 15, negate);
             topLedgers.forEach((ledger, i) => {
-                const r = upsert.run(groupId, catKey, ledger.ledger_name, i);
+                const r = upsert.run(groupId, catKey, ledger.ledger_name, i, subCat);
                 if (r.changes) count++;
             });
         }
     });
     tx();
-
     res.json({ success: true, count });
 });
 
-// Create a custom forecast item (with method)
+// Create a custom forecast item (v2)
 app.post('/api/forecast/items', (req, res) => {
-    const { groupId, category, item_name, forecast_method } = req.body;
+    const { groupId, category, item_name, forecast_method, sub_category, entry_mode, config, scenario_id } = req.body;
     if (!groupId || !category || !item_name) return res.status(400).json({ error: 'groupId, category, item_name required' });
     const method = forecast_method || 'flat';
     try {
         const maxOrder = db.prepare('SELECT MAX(sort_order) as mx FROM forecast_items WHERE group_id = ? AND category = ?').get(groupId, category);
         const result = db.prepare(
-            'INSERT INTO forecast_items (group_id, category, item_name, is_custom, sort_order, forecast_method) VALUES (?, ?, ?, 1, ?, ?)'
-        ).run(groupId, category, item_name.trim(), (maxOrder?.mx ?? -1) + 1, method);
+            `INSERT INTO forecast_items (group_id, category, item_name, is_custom, sort_order, forecast_method, sub_category, entry_mode, config, scenario_id)
+             VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`
+        ).run(groupId, category, item_name.trim(), (maxOrder?.mx ?? -1) + 1, method,
+              sub_category || '', entry_mode || 'varying', JSON.stringify(config || {}), scenario_id || 1);
         res.json({ success: true, id: result.lastInsertRowid });
     } catch (e) {
         if (e.message.includes('UNIQUE')) return res.status(400).json({ error: 'Item already exists' });
@@ -4209,30 +4505,45 @@ app.post('/api/forecast/items', (req, res) => {
     }
 });
 
-// Delete a forecast item
+// Update forecast item (name, config, entry_mode, status, method)
+app.put('/api/forecast/items/:id', (req, res) => {
+    const id = Number(req.params.id);
+    const fields = [];
+    const vals = [];
+    for (const key of ['item_name', 'forecast_method', 'entry_mode', 'status', 'sub_category', 'sort_order']) {
+        if (req.body[key] !== undefined) { fields.push(`${key} = ?`); vals.push(req.body[key]); }
+    }
+    if (req.body.config !== undefined) { fields.push('config = ?'); vals.push(JSON.stringify(req.body.config)); }
+    if (!fields.length) return res.status(400).json({ error: 'No fields to update' });
+    vals.push(id);
+    db.prepare(`UPDATE forecast_items SET ${fields.join(', ')} WHERE id = ?`).run(...vals);
+    res.json({ success: true });
+});
+
+// Delete a forecast item (cascade to all detail tables)
 app.delete('/api/forecast/items/:id', (req, res) => {
     const id = Number(req.params.id);
-    db.prepare('DELETE FROM forecast_item_details WHERE item_id = ?').run(id);
-    db.prepare('DELETE FROM forecast_values WHERE item_id = ?').run(id);
+    for (const tbl of ['forecast_item_details', 'forecast_values', 'forecast_recurring_details', 'forecast_personnel', 'forecast_notes']) {
+        try { db.prepare(`DELETE FROM ${tbl} WHERE item_id = ?`).run(id); } catch(e) {}
+    }
+    try { db.prepare('DELETE FROM forecast_assets WHERE item_id = ?').run(id); } catch(e) {}
     db.prepare('DELETE FROM forecast_items WHERE id = ?').run(id);
     res.json({ success: true });
 });
 
-// Save item details (qty/rate per month) + auto-compute amounts
+// Save item details (qty/rate per month) — unit_sales + billable_hours
 app.post('/api/forecast/item-details', (req, res) => {
-    const { item_id, details } = req.body; // details: [{ period_month, quantity, rate }]
+    const { item_id, details } = req.body;
     if (!item_id || !details) return res.status(400).json({ error: 'item_id and details required' });
 
     const upsertDetail = db.prepare(`
         INSERT INTO forecast_item_details (item_id, period_month, quantity, rate)
-        VALUES (?, ?, ?, ?)
-        ON CONFLICT(item_id, period_month)
+        VALUES (?, ?, ?, ?) ON CONFLICT(item_id, period_month)
         DO UPDATE SET quantity = excluded.quantity, rate = excluded.rate, updated_at = CURRENT_TIMESTAMP
     `);
     const upsertValue = db.prepare(`
         INSERT INTO forecast_values (item_id, period_month, amount)
-        VALUES (?, ?, ?)
-        ON CONFLICT(item_id, period_month)
+        VALUES (?, ?, ?) ON CONFLICT(item_id, period_month)
         DO UPDATE SET amount = excluded.amount, updated_at = CURRENT_TIMESTAMP
     `);
 
@@ -4240,37 +4551,210 @@ app.post('/api/forecast/item-details', (req, res) => {
         for (const d of details) {
             const qty = Number(d.quantity) || 0;
             const rate = Number(d.rate) || 0;
-            const amount = qty * rate;
             upsertDetail.run(item_id, d.period_month, qty, rate);
-            upsertValue.run(item_id, d.period_month, amount);
+            upsertValue.run(item_id, d.period_month, qty * rate);
         }
     });
     tx();
     res.json({ success: true, count: details.length });
 });
 
-// Update forecast method for an item
-app.put('/api/forecast/items/:id/method', (req, res) => {
-    const id = Number(req.params.id);
-    const { forecast_method } = req.body;
-    db.prepare('UPDATE forecast_items SET forecast_method = ? WHERE id = ?').run(forecast_method || 'flat', id);
+// Save recurring revenue details (signups/churn/charge) + auto-compute
+app.post('/api/forecast/recurring-details', (req, res) => {
+    const { item_id, details } = req.body;
+    if (!item_id || !details) return res.status(400).json({ error: 'item_id and details required' });
+
+    // Sort by period_month to compute subscriber chain
+    const sorted = [...details].sort((a, b) => a.period_month.localeCompare(b.period_month));
+
+    const upsertRec = db.prepare(`
+        INSERT INTO forecast_recurring_details (item_id, period_month, new_signups, churn_rate, charge_amount, active_subscribers, upfront_fee)
+        VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(item_id, period_month)
+        DO UPDATE SET new_signups=excluded.new_signups, churn_rate=excluded.churn_rate, charge_amount=excluded.charge_amount,
+                      active_subscribers=excluded.active_subscribers, upfront_fee=excluded.upfront_fee
+    `);
+    const upsertValue = db.prepare(`
+        INSERT INTO forecast_values (item_id, period_month, amount)
+        VALUES (?, ?, ?) ON CONFLICT(item_id, period_month)
+        DO UPDATE SET amount = excluded.amount, updated_at = CURRENT_TIMESTAMP
+    `);
+
+    const tx = db.transaction(() => {
+        let prevActive = 0;
+        for (const d of sorted) {
+            const signups = Number(d.new_signups) || 0;
+            const churn = Number(d.churn_rate) || 0;
+            const charge = Number(d.charge_amount) || 0;
+            const upfront = Number(d.upfront_fee) || 0;
+            const active = Math.max(0, prevActive * (1 - churn / 100) + signups);
+            const amount = active * charge + signups * upfront;
+            upsertRec.run(item_id, d.period_month, signups, churn, charge, active, upfront);
+            upsertValue.run(item_id, d.period_month, amount);
+            prevActive = active;
+        }
+    });
+    tx();
     res.json({ success: true });
 });
 
-// Save/update forecast values (bulk)
+// Get recurring details for an item
+app.get('/api/forecast/recurring-details/:itemId', (req, res) => {
+    const rows = db.prepare('SELECT * FROM forecast_recurring_details WHERE item_id = ? ORDER BY period_month').all(Number(req.params.itemId));
+    res.json(rows);
+});
+
+// Save personnel details (headcount/salary/burden) + auto-compute
+app.post('/api/forecast/personnel-details', (req, res) => {
+    const { item_id, details } = req.body;
+    if (!item_id || !details) return res.status(400).json({ error: 'item_id and details required' });
+
+    const upsertPers = db.prepare(`
+        INSERT INTO forecast_personnel (item_id, period_month, headcount, salary_per_head, burden_rate)
+        VALUES (?, ?, ?, ?, ?) ON CONFLICT(item_id, period_month)
+        DO UPDATE SET headcount=excluded.headcount, salary_per_head=excluded.salary_per_head, burden_rate=excluded.burden_rate
+    `);
+    const upsertValue = db.prepare(`
+        INSERT INTO forecast_values (item_id, period_month, amount)
+        VALUES (?, ?, ?) ON CONFLICT(item_id, period_month)
+        DO UPDATE SET amount = excluded.amount, updated_at = CURRENT_TIMESTAMP
+    `);
+
+    const tx = db.transaction(() => {
+        for (const d of details) {
+            const hc = Number(d.headcount) || 0;
+            const sal = Number(d.salary_per_head) || 0;
+            const burden = Number(d.burden_rate) || 0;
+            const amount = hc * sal * (1 + burden / 100);
+            upsertPers.run(item_id, d.period_month, hc, sal, burden);
+            upsertValue.run(item_id, d.period_month, amount);
+        }
+    });
+    tx();
+    res.json({ success: true });
+});
+
+// Save/update forecast values (bulk — flat amounts)
 app.post('/api/forecast/values', (req, res) => {
-    const { values } = req.body; // [{ item_id, period_month, amount }]
+    const { values } = req.body;
     if (!values || !values.length) return res.status(400).json({ error: 'values array required' });
 
     const upsert = db.prepare(`
         INSERT INTO forecast_values (item_id, period_month, amount)
-        VALUES (?, ?, ?)
-        ON CONFLICT(item_id, period_month)
+        VALUES (?, ?, ?) ON CONFLICT(item_id, period_month)
         DO UPDATE SET amount = excluded.amount, updated_at = CURRENT_TIMESTAMP
     `);
     const tx = db.transaction(() => { for (const v of values) upsert.run(v.item_id, v.period_month, Number(v.amount) || 0); });
     tx();
     res.json({ success: true, count: values.length });
+});
+
+// Reorder items (drag-to-reorder)
+app.put('/api/forecast/items/reorder', (req, res) => {
+    const { ordering } = req.body; // [{id, sort_order}]
+    if (!ordering) return res.status(400).json({ error: 'ordering required' });
+    const stmt = db.prepare('UPDATE forecast_items SET sort_order = ? WHERE id = ?');
+    const tx = db.transaction(() => { for (const o of ordering) stmt.run(o.sort_order, o.id); });
+    tx();
+    res.json({ success: true });
+});
+
+// Scenarios CRUD
+app.get('/api/forecast/scenarios', (req, res) => {
+    const groupId = Number(req.query.groupId);
+    if (!groupId) return res.json([]);
+    res.json(db.prepare('SELECT * FROM forecast_scenarios WHERE group_id = ? ORDER BY is_default DESC, name').all(groupId));
+});
+
+app.post('/api/forecast/scenarios', (req, res) => {
+    const { groupId, name } = req.body;
+    if (!groupId || !name) return res.status(400).json({ error: 'groupId and name required' });
+    try {
+        const r = db.prepare('INSERT INTO forecast_scenarios (group_id, name) VALUES (?, ?)').run(groupId, name);
+        res.json({ success: true, id: r.lastInsertRowid });
+    } catch(e) {
+        if (e.message.includes('UNIQUE')) return res.status(400).json({ error: 'Scenario name exists' });
+        throw e;
+    }
+});
+
+// Notes CRUD
+app.get('/api/forecast/notes', (req, res) => {
+    const itemId = Number(req.query.itemId);
+    if (!itemId) return res.json([]);
+    res.json(db.prepare('SELECT * FROM forecast_notes WHERE item_id = ? ORDER BY created_at DESC').all(itemId));
+});
+
+app.post('/api/forecast/notes', (req, res) => {
+    const { item_id, period_month, note } = req.body;
+    if (!item_id || !note) return res.status(400).json({ error: 'item_id and note required' });
+    const r = db.prepare('INSERT INTO forecast_notes (item_id, period_month, note) VALUES (?, ?, ?)').run(item_id, period_month || null, note);
+    res.json({ success: true, id: r.lastInsertRowid });
+});
+
+app.delete('/api/forecast/notes/:id', (req, res) => {
+    db.prepare('DELETE FROM forecast_notes WHERE id = ?').run(Number(req.params.id));
+    res.json({ success: true });
+});
+
+// ── Auto-generated P&L Report ──
+app.get('/api/forecast/report/pnl', (req, res) => {
+    const groupId = Number(req.query.groupId);
+    const scenarioId = Number(req.query.scenarioId) || 1;
+    const fy = Number(req.query.fy) || (new Date().getMonth() >= 3 ? new Date().getFullYear() : new Date().getFullYear() - 1);
+    if (!groupId) return res.json({ sections: [], months: [] });
+
+    // Build FY month list (Apr-Mar)
+    const months = [];
+    for (let m = 4; m <= 12; m++) months.push(`${fy}-${String(m).padStart(2,'0')}`);
+    for (let m = 1; m <= 3; m++) months.push(`${fy+1}-${String(m).padStart(2,'0')}`);
+
+    // Fetch all forecast items for this group/scenario
+    const allItems = db.prepare(
+        'SELECT id, category, item_name, forecast_method FROM forecast_items WHERE group_id = ? AND scenario_id = ?'
+    ).all(groupId, scenarioId);
+
+    const stmtVal = db.prepare('SELECT period_month, amount FROM forecast_values WHERE item_id = ?');
+
+    // Group items by P&L section
+    const sections = {};
+    const sectionOrder = ['Revenue', 'Cost of Goods Sold', 'Operating Expenses'];
+    for (const s of sectionOrder) sections[s] = { label: s, rows: [], totals: months.map(() => 0) };
+
+    const catToSection = {
+        revenue: 'Revenue', directCosts: 'Cost of Goods Sold',
+        personnel: 'Operating Expenses', expenses: 'Operating Expenses',
+    };
+
+    for (const item of allItems) {
+        const sectionKey = catToSection[item.category];
+        if (!sectionKey) continue;
+        const vals = stmtVal.all(item.id).reduce((m, v) => { m[v.period_month] = v.amount; return m; }, {});
+        const monthVals = months.map(mo => vals[mo] || 0);
+        const total = monthVals.reduce((s, v) => s + v, 0);
+        sections[sectionKey].rows.push({ name: item.item_name, values: monthVals, total });
+        monthVals.forEach((v, i) => { sections[sectionKey].totals[i] += v; });
+    }
+
+    // Compute derived rows
+    const revTotals = sections['Revenue'].totals;
+    const cogsTotals = sections['Cost of Goods Sold'].totals;
+    const opexTotals = sections['Operating Expenses'].totals;
+    const grossProfit = months.map((_, i) => revTotals[i] - Math.abs(cogsTotals[i]));
+    const grossMargin = months.map((_, i) => revTotals[i] ? (grossProfit[i] / revTotals[i] * 100) : 0);
+    const netProfit = months.map((_, i) => grossProfit[i] - Math.abs(opexTotals[i]));
+
+    res.json({
+        months,
+        fy,
+        sections: [
+            sections['Revenue'],
+            sections['Cost of Goods Sold'],
+            { label: 'Gross Profit', computed: true, totals: grossProfit, grandTotal: grossProfit.reduce((s,v)=>s+v,0) },
+            { label: 'Gross Margin %', computed: true, totals: grossMargin, isPercent: true },
+            sections['Operating Expenses'],
+            { label: 'Net Profit', computed: true, totals: netProfit, grandTotal: netProfit.reduce((s,v)=>s+v,0) },
+        ],
+    });
 });
 
 // Variance: forecast vs actual per ledger
@@ -4284,28 +4768,21 @@ app.get('/api/forecast/variance', (req, res) => {
     const ids = resolveGroupMemberIds(groupId);
     if (!ids || !ids.length) return res.json({ items: [] });
 
-    // Get forecast items with budget totals
     const items = db.prepare('SELECT * FROM forecast_items WHERE group_id = ? AND category = ? ORDER BY sort_order, id').all(groupId, category);
     const fromMonth = from.substring(0, 7);
     const toMonth = to.substring(0, 7);
 
-    // Get actual ledger flows from Tally
     const lgMap = buildLedgerGroupMap(ids);
     const tbLedgers = getLedgerFlowsTB(ids, from, to);
     const actualMap = {};
     for (const r of tbLedgers) {
         const grp = lgMap[`${r.company_id}|${r.ledger_name}`];
-        if (grp) {
-            actualMap[r.ledger_name] = (actualMap[r.ledger_name] || 0) + Math.abs(r.total);
-        }
+        if (grp) actualMap[r.ledger_name] = (actualMap[r.ledger_name] || 0) + Math.abs(r.total);
     }
 
-    const isExpense = ['purchase', 'directExpenses', 'indirectExpenses'].includes(category);
-
+    const isExpense = ['directCosts', 'expenses', 'personnel'].includes(category);
     const result = items.map(item => {
-        const budgetRow = db.prepare(
-            'SELECT SUM(amount) as total FROM forecast_values WHERE item_id = ? AND period_month >= ? AND period_month <= ?'
-        ).get(item.id, fromMonth, toMonth);
+        const budgetRow = db.prepare('SELECT SUM(amount) as total FROM forecast_values WHERE item_id = ? AND period_month >= ? AND period_month <= ?').get(item.id, fromMonth, toMonth);
         const budget = budgetRow?.total || 0;
         const actual = actualMap[item.item_name] || 0;
         const variance = actual - budget;
@@ -4314,10 +4791,7 @@ app.get('/api/forecast/variance', (req, res) => {
         return { id: item.id, item_name: item.item_name, budget, actual, variance, variancePct, favorable };
     });
 
-    const totalBudget = result.reduce((s, r) => s + r.budget, 0);
-    const totalActual = result.reduce((s, r) => s + r.actual, 0);
-
-    res.json({ category, items: result, totalBudget, totalActual });
+    res.json({ category, items: result, totalBudget: result.reduce((s,r) => s+r.budget, 0), totalActual: result.reduce((s,r) => s+r.actual, 0) });
 });
 
 app.get('/api/reports/download', async (req, res) => {
@@ -5204,16 +5678,20 @@ app.get('/api/upload/pharma-analytics', (req, res) => {
 });
 
 // ===== MIGRATIONS =====
-// One-time: convert fixed allocation amounts from annual to monthly
+// One-time: convert fixed allocation amounts from annual to monthly (runs across all client DBs)
 try {
-    const fixedRules = db.prepare("SELECT id, config FROM allocation_rules WHERE rule_type = 'fixed'").all();
-    for (const r of fixedRules) {
-        const cfg = JSON.parse(r.config || '{}');
-        if (cfg.amount && !cfg._migrated_monthly) {
-            cfg.amount = cfg.amount / 12;
-            cfg._migrated_monthly = true;
-            db.prepare("UPDATE allocation_rules SET config = ? WHERE id = ?").run(JSON.stringify(cfg), r.id);
-            console.log(`  Migrated fixed rule ${r.id}: annual ${cfg.amount * 12} → monthly ${cfg.amount}`);
+    const groups = masterDb.prepare('SELECT id FROM company_groups').all();
+    for (const g of groups) {
+        const cdb = dbManager.getClientDb(g.id);
+        const fixedRules = cdb.prepare("SELECT id, config FROM allocation_rules WHERE rule_type = 'fixed'").all();
+        for (const r of fixedRules) {
+            const cfg = JSON.parse(r.config || '{}');
+            if (cfg.amount && !cfg._migrated_monthly) {
+                cfg.amount = cfg.amount / 12;
+                cfg._migrated_monthly = true;
+                cdb.prepare("UPDATE allocation_rules SET config = ? WHERE id = ?").run(JSON.stringify(cfg), r.id);
+                console.log(`  Migrated fixed rule ${r.id}: annual ${cfg.amount * 12} → monthly ${cfg.amount}`);
+            }
         }
     }
 } catch (e) { console.error('Migration error:', e.message); }
@@ -5340,12 +5818,387 @@ app.post('/api/cloud/publish', async (req, res) => {
     res.end();
 });
 
+// ===== VCFO TRACKER =====
+
+const VCFO_SEED_DATA = {
+    compliance: [
+        { name: 'GSTR-1 Filing', category: 'GST', frequency: 'monthly', default_due_day: 11, sort_order: 1 },
+        { name: 'GSTR-3B Filing', category: 'GST', frequency: 'monthly', default_due_day: 20, sort_order: 2 },
+        { name: 'GSTR-9 Annual Return', category: 'GST', frequency: 'annual', default_due_day: 31, sort_order: 3 },
+        { name: 'GSTR-9C Reconciliation', category: 'GST', frequency: 'annual', default_due_day: 31, sort_order: 4 },
+        { name: 'ITC Reconciliation', category: 'GST', frequency: 'monthly', default_due_day: 28, sort_order: 5 },
+        { name: 'E-Way Bill Reconciliation', category: 'GST', frequency: 'monthly', default_due_day: 28, sort_order: 6 },
+        { name: 'TDS Payment', category: 'TDS', frequency: 'monthly', default_due_day: 7, sort_order: 7 },
+        { name: 'TDS Return - 24Q (Salary)', category: 'TDS', frequency: 'quarterly', default_due_day: 31, sort_order: 8 },
+        { name: 'TDS Return - 26Q (Non-Salary)', category: 'TDS', frequency: 'quarterly', default_due_day: 31, sort_order: 9 },
+        { name: 'TDS Return - 27Q (NRI)', category: 'TDS', frequency: 'quarterly', default_due_day: 31, sort_order: 10 },
+        { name: 'TDS Return - 27EQ (TCS)', category: 'TDS', frequency: 'quarterly', default_due_day: 31, sort_order: 11 },
+        { name: 'Form 16 / 16A Issuance', category: 'TDS', frequency: 'annual', default_due_day: 15, sort_order: 12 },
+        { name: 'Advance Tax - Q1', category: 'Income Tax', frequency: 'quarterly', default_due_day: 15, sort_order: 13 },
+        { name: 'Advance Tax - Q2', category: 'Income Tax', frequency: 'quarterly', default_due_day: 15, sort_order: 14 },
+        { name: 'Advance Tax - Q3', category: 'Income Tax', frequency: 'quarterly', default_due_day: 15, sort_order: 15 },
+        { name: 'Advance Tax - Q4', category: 'Income Tax', frequency: 'quarterly', default_due_day: 15, sort_order: 16 },
+        { name: 'Income Tax Return Filing', category: 'Income Tax', frequency: 'annual', default_due_day: 31, sort_order: 17 },
+        { name: 'Tax Audit (Section 44AB)', category: 'Income Tax', frequency: 'annual', default_due_day: 30, sort_order: 18 },
+        { name: 'Transfer Pricing Report', category: 'Income Tax', frequency: 'annual', default_due_day: 30, sort_order: 19 },
+        { name: 'AOC-4 Filing', category: 'ROC/MCA', frequency: 'annual', default_due_day: 30, sort_order: 20 },
+        { name: 'MGT-7 Annual Return', category: 'ROC/MCA', frequency: 'annual', default_due_day: 28, sort_order: 21 },
+        { name: 'DIR-3 KYC', category: 'ROC/MCA', frequency: 'annual', default_due_day: 30, sort_order: 22 },
+        { name: 'ADT-1 (Auditor Appointment)', category: 'ROC/MCA', frequency: 'annual', default_due_day: 15, sort_order: 23 },
+        { name: 'DPT-3 (Deposit Return)', category: 'ROC/MCA', frequency: 'half_yearly', default_due_day: 30, sort_order: 24 },
+        { name: 'MSME-1 Filing', category: 'ROC/MCA', frequency: 'half_yearly', default_due_day: 31, sort_order: 25 },
+        { name: 'Board Meeting Minutes', category: 'ROC/MCA', frequency: 'quarterly', default_due_day: 30, sort_order: 26 },
+        { name: 'PF Payment', category: 'PF/ESI', frequency: 'monthly', default_due_day: 15, sort_order: 27 },
+        { name: 'PF Return (ECR)', category: 'PF/ESI', frequency: 'monthly', default_due_day: 25, sort_order: 28 },
+        { name: 'ESI Payment', category: 'PF/ESI', frequency: 'monthly', default_due_day: 15, sort_order: 29 },
+        { name: 'ESI Return', category: 'PF/ESI', frequency: 'monthly', default_due_day: 15, sort_order: 30 },
+        { name: 'Professional Tax Payment', category: 'PF/ESI', frequency: 'monthly', default_due_day: 30, sort_order: 31 },
+        { name: 'PF Annual Return', category: 'PF/ESI', frequency: 'annual', default_due_day: 25, sort_order: 32 },
+        { name: 'Gratuity Valuation', category: 'PF/ESI', frequency: 'annual', default_due_day: 31, sort_order: 33 },
+        { name: 'Labour Welfare Fund', category: 'PF/ESI', frequency: 'half_yearly', default_due_day: 15, sort_order: 34 },
+        { name: 'Shops & Establishment Renewal', category: 'PF/ESI', frequency: 'annual', default_due_day: 31, sort_order: 35 },
+    ],
+    accounting: [
+        { name: 'Bank Reconciliation', category: 'Reconciliation', frequency: 'monthly', default_due_day: 5, sort_order: 1 },
+        { name: 'Cash Verification', category: 'Verification', frequency: 'monthly', default_due_day: 1, sort_order: 2 },
+        { name: 'Petty Cash Review', category: 'Verification', frequency: 'monthly', default_due_day: 5, sort_order: 3 },
+        { name: 'Debtors Reconciliation', category: 'Reconciliation', frequency: 'monthly', default_due_day: 10, sort_order: 4 },
+        { name: 'Creditors Reconciliation', category: 'Reconciliation', frequency: 'monthly', default_due_day: 10, sort_order: 5 },
+        { name: 'Stock Verification', category: 'Verification', frequency: 'quarterly', default_due_day: 15, sort_order: 6 },
+        { name: 'Fixed Asset Register Update', category: 'Assets', frequency: 'quarterly', default_due_day: 15, sort_order: 7 },
+        { name: 'Depreciation Journal Entries', category: 'Journal Entries', frequency: 'monthly', default_due_day: 28, sort_order: 8 },
+        { name: 'Provisions Review', category: 'Journal Entries', frequency: 'monthly', default_due_day: 28, sort_order: 9 },
+        { name: 'Prepaid Expense Amortization', category: 'Journal Entries', frequency: 'monthly', default_due_day: 28, sort_order: 10 },
+        { name: 'Inter-Company Reconciliation', category: 'Reconciliation', frequency: 'monthly', default_due_day: 15, sort_order: 11 },
+        { name: 'Journal Entry Review', category: 'Review', frequency: 'monthly', default_due_day: 30, sort_order: 12 },
+        { name: 'Loan Schedule Reconciliation', category: 'Reconciliation', frequency: 'quarterly', default_due_day: 15, sort_order: 13 },
+        { name: 'Statutory Dues Reconciliation', category: 'Reconciliation', frequency: 'monthly', default_due_day: 20, sort_order: 14 },
+        { name: 'Month-end Close Checklist', category: 'Review', frequency: 'monthly', default_due_day: 30, sort_order: 15 },
+        { name: 'Revenue Recognition Review', category: 'Review', frequency: 'monthly', default_due_day: 30, sort_order: 16 },
+    ],
+    internal_control: [
+        { name: 'PO Approval Compliance Check', category: 'Procurement', frequency: 'monthly', default_due_day: 15, sort_order: 1 },
+        { name: 'Vendor Master Data Review', category: 'Procurement', frequency: 'quarterly', default_due_day: 15, sort_order: 2 },
+        { name: 'Payment Authorization Verification', category: 'Finance', frequency: 'monthly', default_due_day: 15, sort_order: 3 },
+        { name: 'Bank Signatory Verification', category: 'Finance', frequency: 'quarterly', default_due_day: 15, sort_order: 4 },
+        { name: 'Access Control Review', category: 'IT Controls', frequency: 'quarterly', default_due_day: 15, sort_order: 5 },
+        { name: 'Segregation of Duties Audit', category: 'Governance', frequency: 'quarterly', default_due_day: 15, sort_order: 6 },
+        { name: 'Related Party Transaction Review', category: 'Governance', frequency: 'quarterly', default_due_day: 30, sort_order: 7 },
+        { name: 'Expense Reimbursement Audit', category: 'Finance', frequency: 'monthly', default_due_day: 20, sort_order: 8 },
+        { name: 'Inventory Access Control Check', category: 'Operations', frequency: 'quarterly', default_due_day: 15, sort_order: 9 },
+        { name: 'Document Retention Compliance', category: 'Governance', frequency: 'annual', default_due_day: 31, sort_order: 10 },
+        { name: 'Insurance Policy Review', category: 'Risk', frequency: 'annual', default_due_day: 31, sort_order: 11 },
+        { name: 'Credit Limit Monitoring', category: 'Finance', frequency: 'monthly', default_due_day: 10, sort_order: 12 },
+        { name: 'Budget vs Actual Review', category: 'Finance', frequency: 'monthly', default_due_day: 10, sort_order: 13 },
+    ]
+};
+
+const AUDIT_MILESTONE_SEEDS = [
+    { name: 'Engagement Letter & Planning', sort_order: 1 },
+    { name: 'Document Collection', sort_order: 2 },
+    { name: 'Vouching & Verification', sort_order: 3 },
+    { name: 'Bank Reconciliation Review', sort_order: 4 },
+    { name: 'Stock Verification', sort_order: 5 },
+    { name: 'Fixed Asset Verification', sort_order: 6 },
+    { name: 'Debtors/Creditors Confirmation', sort_order: 7 },
+    { name: 'Tax Computation Review', sort_order: 8 },
+    { name: 'Draft Financial Statements', sort_order: 9 },
+    { name: 'Draft Audit Report', sort_order: 10 },
+    { name: 'Management Discussion & Review', sort_order: 11 },
+    { name: 'Final Audit Report', sort_order: 12 },
+    { name: 'CARO Report', sort_order: 13 },
+    { name: 'Tax Audit Report (3CA/3CB-3CD)', sort_order: 14 },
+    { name: 'ROC Filing (AOC-4)', sort_order: 15 },
+];
+
+// ── VCFO: Seed pre-built items ──
+app.post('/api/vcfo/seed', (req, res) => {
+    const groupId = Number(req.query.groupId || req.body.groupId);
+    if (!groupId) return res.status(400).json({ error: 'groupId required' });
+    const ins = db.prepare(`INSERT OR IGNORE INTO vcfo_tracker_items (group_id, tracker_type, name, category, frequency, default_due_day, is_prebuilt, sort_order) VALUES (?,?,?,?,?,?,1,?)`);
+    let count = 0;
+    db.transaction(() => {
+        for (const [type, items] of Object.entries(VCFO_SEED_DATA)) {
+            for (const it of items) {
+                const r = ins.run(groupId, type, it.name, it.category, it.frequency, it.default_due_day, it.sort_order);
+                if (r.changes) count++;
+            }
+        }
+    })();
+    res.json({ seeded: count });
+});
+
+// ── VCFO: List items ──
+app.get('/api/vcfo/items', (req, res) => {
+    const groupId = Number(req.query.groupId);
+    const type = req.query.type || 'compliance';
+    if (!groupId) return res.status(400).json({ error: 'groupId required' });
+    const rows = db.prepare('SELECT * FROM vcfo_tracker_items WHERE group_id=? AND tracker_type=? AND is_active=1 ORDER BY sort_order, id').all(groupId, type);
+    res.json(rows);
+});
+
+// ── VCFO: Create item ──
+app.post('/api/vcfo/items', (req, res) => {
+    const { groupId, tracker_type, name, category, frequency, default_due_day } = req.body;
+    if (!groupId || !name || !tracker_type) return res.status(400).json({ error: 'groupId, tracker_type, name required' });
+    const maxSort = db.prepare('SELECT MAX(sort_order) as m FROM vcfo_tracker_items WHERE group_id=? AND tracker_type=?').get(groupId, tracker_type)?.m || 0;
+    const r = db.prepare('INSERT INTO vcfo_tracker_items (group_id, tracker_type, name, category, frequency, default_due_day, is_prebuilt, sort_order) VALUES (?,?,?,?,?,?,0,?)')
+        .run(groupId, tracker_type, name, category || '', frequency || 'monthly', default_due_day || 0, maxSort + 1);
+    res.json({ id: r.lastInsertRowid });
+});
+
+// ── VCFO: Update item ──
+app.put('/api/vcfo/items/:id', (req, res) => {
+    const { name, category, frequency, default_due_day } = req.body;
+    db.prepare('UPDATE vcfo_tracker_items SET name=?, category=?, frequency=?, default_due_day=? WHERE id=?')
+        .run(name, category || '', frequency || 'monthly', default_due_day || 0, req.params.id);
+    res.json({ ok: true });
+});
+
+// ── VCFO: Delete item ──
+app.delete('/api/vcfo/items/:id', (req, res) => {
+    db.prepare('UPDATE vcfo_tracker_items SET is_active=0 WHERE id=?').run(req.params.id);
+    res.json({ ok: true });
+});
+
+// ── VCFO: Get status matrix ──
+app.get('/api/vcfo/status', (req, res) => {
+    const groupId = Number(req.query.groupId);
+    const type = req.query.type || 'compliance';
+    const period = req.query.period; // e.g. '2025-04' or '2025-Q1' or '2025'
+    if (!groupId) return res.status(400).json({ error: 'groupId required' });
+
+    const items = db.prepare('SELECT * FROM vcfo_tracker_items WHERE group_id=? AND tracker_type=? AND is_active=1 ORDER BY sort_order, id').all(groupId, type);
+    const memberIds = db.prepare('SELECT cgm.company_id FROM company_group_members cgm JOIN companies c ON c.id=cgm.company_id WHERE cgm.group_id=? AND c.is_active=1').all(groupId).map(r => r.company_id);
+    const companies = memberIds.length ? db.prepare(`SELECT id, name, entity_type, city, location FROM companies WHERE id IN (${memberIds.join(',')})`).all() : [];
+
+    let statusRows = [];
+    if (period && items.length && memberIds.length) {
+        const itemIds = items.map(i => i.id);
+        statusRows = db.prepare(`SELECT * FROM vcfo_tracker_status WHERE item_id IN (${itemIds.join(',')}) AND company_id IN (${memberIds.join(',')}) AND period_key=?`).all(period);
+    }
+    // Build lookup: item_id -> company_id -> status row
+    const statusMap = {};
+    for (const s of statusRows) {
+        if (!statusMap[s.item_id]) statusMap[s.item_id] = {};
+        statusMap[s.item_id][s.company_id] = s;
+    }
+    res.json({ items, companies, statusMap });
+});
+
+// ── VCFO: Update single status ──
+app.put('/api/vcfo/status', (req, res) => {
+    const { item_id, company_id, period_key, status, due_date, completion_date, assigned_to, notes } = req.body;
+    if (!item_id || !company_id || !period_key) return res.status(400).json({ error: 'item_id, company_id, period_key required' });
+    db.prepare(`INSERT INTO vcfo_tracker_status (item_id, company_id, period_key, status, due_date, completion_date, assigned_to, notes, updated_at)
+        VALUES (?,?,?,?,?,?,?,?,datetime('now'))
+        ON CONFLICT(item_id, company_id, period_key) DO UPDATE SET status=excluded.status, due_date=excluded.due_date, completion_date=excluded.completion_date, assigned_to=excluded.assigned_to, notes=excluded.notes, updated_at=datetime('now')`)
+        .run(item_id, company_id, period_key, status || 'pending', due_date || null, completion_date || null, assigned_to || '', notes || '');
+    res.json({ ok: true });
+});
+
+// ── VCFO: Bulk upsert status ──
+app.post('/api/vcfo/status/bulk', (req, res) => {
+    const { updates } = req.body; // [{item_id, company_id, period_key, status, ...}]
+    if (!Array.isArray(updates)) return res.status(400).json({ error: 'updates array required' });
+    const stmt = db.prepare(`INSERT INTO vcfo_tracker_status (item_id, company_id, period_key, status, due_date, completion_date, assigned_to, notes, updated_at)
+        VALUES (?,?,?,?,?,?,?,?,datetime('now'))
+        ON CONFLICT(item_id, company_id, period_key) DO UPDATE SET status=excluded.status, due_date=excluded.due_date, completion_date=excluded.completion_date, assigned_to=excluded.assigned_to, notes=excluded.notes, updated_at=datetime('now')`);
+    db.transaction(() => {
+        for (const u of updates) {
+            stmt.run(u.item_id, u.company_id, u.period_key, u.status || 'pending', u.due_date || null, u.completion_date || null, u.assigned_to || '', u.notes || '');
+        }
+    })();
+    res.json({ ok: true, count: updates.length });
+});
+
+// ── VCFO: Summary counts ──
+app.get('/api/vcfo/summary', (req, res) => {
+    const groupId = Number(req.query.groupId);
+    const type = req.query.type || 'compliance';
+    const period = req.query.period;
+    if (!groupId) return res.status(400).json({ error: 'groupId required' });
+
+    const items = db.prepare('SELECT id FROM vcfo_tracker_items WHERE group_id=? AND tracker_type=? AND is_active=1').all(groupId, type);
+    const memberIds = db.prepare('SELECT cgm.company_id FROM company_group_members cgm JOIN companies c ON c.id=cgm.company_id WHERE cgm.group_id=? AND c.is_active=1').all(groupId).map(r => r.company_id);
+    const totalCells = items.length * memberIds.length;
+
+    if (!period || !totalCells) return res.json({ total: totalCells, completed: 0, pending: totalCells, overdue: 0, in_progress: 0 });
+
+    const itemIds = items.map(i => i.id);
+    const counts = db.prepare(`SELECT status, COUNT(*) as cnt FROM vcfo_tracker_status WHERE item_id IN (${itemIds.join(',')}) AND company_id IN (${memberIds.join(',')}) AND period_key=? GROUP BY status`).all(period);
+    const map = {};
+    for (const c of counts) map[c.status] = c.cnt;
+    const filled = Object.values(map).reduce((a, b) => a + b, 0);
+    res.json({
+        total: totalCells,
+        completed: map.completed || 0,
+        in_progress: map.in_progress || 0,
+        overdue: map.overdue || 0,
+        pending: (map.pending || 0) + (totalCells - filled),
+        not_applicable: map.not_applicable || 0
+    });
+});
+
+// ===== AUDIT TRACKER =====
+
+// ── Audit: Seed milestones ──
+app.post('/api/audit/milestones/seed', (req, res) => {
+    const groupId = Number(req.query.groupId || req.body.groupId);
+    if (!groupId) return res.status(400).json({ error: 'groupId required' });
+    const ins = db.prepare('INSERT OR IGNORE INTO audit_milestones (group_id, name, sort_order, is_prebuilt) VALUES (?,?,?,1)');
+    let count = 0;
+    db.transaction(() => {
+        for (const m of AUDIT_MILESTONE_SEEDS) {
+            const r = ins.run(groupId, m.name, m.sort_order);
+            if (r.changes) count++;
+        }
+    })();
+    res.json({ seeded: count });
+});
+
+// ── Audit: List milestones ──
+app.get('/api/audit/milestones', (req, res) => {
+    const groupId = Number(req.query.groupId);
+    if (!groupId) return res.status(400).json({ error: 'groupId required' });
+    res.json(db.prepare('SELECT * FROM audit_milestones WHERE group_id=? AND is_active=1 ORDER BY sort_order, id').all(groupId));
+});
+
+// ── Audit: Create milestone ──
+app.post('/api/audit/milestones', (req, res) => {
+    const { groupId, name } = req.body;
+    if (!groupId || !name) return res.status(400).json({ error: 'groupId, name required' });
+    const maxSort = db.prepare('SELECT MAX(sort_order) as m FROM audit_milestones WHERE group_id=?').get(groupId)?.m || 0;
+    const r = db.prepare('INSERT INTO audit_milestones (group_id, name, sort_order, is_prebuilt) VALUES (?,?,?,0)').run(groupId, name, maxSort + 1);
+    res.json({ id: r.lastInsertRowid });
+});
+
+// ── Audit: Update milestone ──
+app.put('/api/audit/milestones/:id', (req, res) => {
+    db.prepare('UPDATE audit_milestones SET name=? WHERE id=?').run(req.body.name, req.params.id);
+    res.json({ ok: true });
+});
+
+// ── Audit: Delete milestone ──
+app.delete('/api/audit/milestones/:id', (req, res) => {
+    db.prepare('UPDATE audit_milestones SET is_active=0 WHERE id=?').run(req.params.id);
+    res.json({ ok: true });
+});
+
+// ── Audit: Milestone status matrix ──
+app.get('/api/audit/milestone-status', (req, res) => {
+    const groupId = Number(req.query.groupId);
+    const fy = Number(req.query.fy);
+    if (!groupId) return res.status(400).json({ error: 'groupId required' });
+
+    const milestones = db.prepare('SELECT * FROM audit_milestones WHERE group_id=? AND is_active=1 ORDER BY sort_order, id').all(groupId);
+    const memberIds = db.prepare('SELECT cgm.company_id FROM company_group_members cgm JOIN companies c ON c.id=cgm.company_id WHERE cgm.group_id=? AND c.is_active=1').all(groupId).map(r => r.company_id);
+    const companies = memberIds.length ? db.prepare(`SELECT id, name, entity_type, city, location FROM companies WHERE id IN (${memberIds.join(',')})`).all() : [];
+
+    let statusRows = [];
+    if (fy && milestones.length && memberIds.length) {
+        const mIds = milestones.map(m => m.id);
+        statusRows = db.prepare(`SELECT * FROM audit_milestone_status WHERE milestone_id IN (${mIds.join(',')}) AND company_id IN (${memberIds.join(',')}) AND fy_year=?`).all(fy);
+    }
+    const statusMap = {};
+    for (const s of statusRows) {
+        if (!statusMap[s.milestone_id]) statusMap[s.milestone_id] = {};
+        statusMap[s.milestone_id][s.company_id] = s;
+    }
+    res.json({ milestones, companies, statusMap });
+});
+
+// ── Audit: Update milestone status ──
+app.put('/api/audit/milestone-status', (req, res) => {
+    const { milestone_id, company_id, fy_year, status, due_date, completion_date, assigned_to, notes } = req.body;
+    if (!milestone_id || !company_id || !fy_year) return res.status(400).json({ error: 'milestone_id, company_id, fy_year required' });
+    db.prepare(`INSERT INTO audit_milestone_status (milestone_id, company_id, fy_year, status, due_date, completion_date, assigned_to, notes, updated_at)
+        VALUES (?,?,?,?,?,?,?,?,datetime('now'))
+        ON CONFLICT(milestone_id, company_id, fy_year) DO UPDATE SET status=excluded.status, due_date=excluded.due_date, completion_date=excluded.completion_date, assigned_to=excluded.assigned_to, notes=excluded.notes, updated_at=datetime('now')`)
+        .run(milestone_id, company_id, fy_year, status || 'pending', due_date || null, completion_date || null, assigned_to || '', notes || '');
+    res.json({ ok: true });
+});
+
+// ── Audit: Observations CRUD ──
+app.get('/api/audit/observations', (req, res) => {
+    const groupId = Number(req.query.groupId);
+    const fy = Number(req.query.fy);
+    if (!groupId) return res.status(400).json({ error: 'groupId required' });
+    let q = 'SELECT o.*, c.name as company_name FROM audit_observations o LEFT JOIN companies c ON c.id=o.company_id WHERE o.group_id=?';
+    const params = [groupId];
+    if (fy) { q += ' AND o.fy_year=?'; params.push(fy); }
+    if (req.query.severity) { q += ' AND o.severity=?'; params.push(req.query.severity); }
+    if (req.query.status) { q += ' AND o.status=?'; params.push(req.query.status); }
+    if (req.query.company_id) { q += ' AND o.company_id=?'; params.push(Number(req.query.company_id)); }
+    q += ' ORDER BY o.id DESC';
+    res.json(db.prepare(q).all(...params));
+});
+
+app.post('/api/audit/observations', (req, res) => {
+    const { groupId, company_id, fy_year, title, description, severity, category, recommendation, mgmt_response, status, assigned_to, due_date } = req.body;
+    if (!groupId || !title || !fy_year) return res.status(400).json({ error: 'groupId, title, fy_year required' });
+    const r = db.prepare(`INSERT INTO audit_observations (group_id, company_id, fy_year, title, description, severity, category, recommendation, mgmt_response, status, assigned_to, due_date) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .run(groupId, company_id || null, fy_year, title, description || '', severity || 'medium', category || '', recommendation || '', mgmt_response || '', status || 'open', assigned_to || '', due_date || null);
+    res.json({ id: r.lastInsertRowid });
+});
+
+app.put('/api/audit/observations/:id', (req, res) => {
+    const { title, description, severity, category, recommendation, mgmt_response, status, assigned_to, due_date, resolution_date, company_id } = req.body;
+    db.prepare(`UPDATE audit_observations SET title=?, description=?, severity=?, category=?, recommendation=?, mgmt_response=?, status=?, assigned_to=?, due_date=?, resolution_date=?, company_id=?, updated_at=datetime('now') WHERE id=?`)
+        .run(title, description || '', severity || 'medium', category || '', recommendation || '', mgmt_response || '', status || 'open', assigned_to || '', due_date || null, resolution_date || null, company_id || null, req.params.id);
+    res.json({ ok: true });
+});
+
+app.delete('/api/audit/observations/:id', (req, res) => {
+    db.prepare('DELETE FROM audit_observations WHERE id=?').run(req.params.id);
+    res.json({ ok: true });
+});
+
+// ── Audit: Summary ──
+app.get('/api/audit/summary', (req, res) => {
+    const groupId = Number(req.query.groupId);
+    const fy = Number(req.query.fy);
+    if (!groupId) return res.status(400).json({ error: 'groupId required' });
+
+    const milestones = db.prepare('SELECT id FROM audit_milestones WHERE group_id=? AND is_active=1').all(groupId);
+    const memberIds = db.prepare('SELECT cgm.company_id FROM company_group_members cgm JOIN companies c ON c.id=cgm.company_id WHERE cgm.group_id=? AND c.is_active=1').all(groupId).map(r => r.company_id);
+    const totalCells = milestones.length * memberIds.length;
+
+    let msCompleted = 0, msInProgress = 0;
+    if (fy && milestones.length && memberIds.length) {
+        const mIds = milestones.map(m => m.id);
+        const counts = db.prepare(`SELECT status, COUNT(*) as cnt FROM audit_milestone_status WHERE milestone_id IN (${mIds.join(',')}) AND company_id IN (${memberIds.join(',')}) AND fy_year=? GROUP BY status`).all(fy);
+        for (const c of counts) { if (c.status === 'completed') msCompleted = c.cnt; if (c.status === 'in_progress') msInProgress = c.cnt; }
+    }
+
+    let obsOpen = 0, obsInProgress = 0, obsResolved = 0, obsClosed = 0;
+    if (fy) {
+        const obsCounts = db.prepare('SELECT status, COUNT(*) as cnt FROM audit_observations WHERE group_id=? AND fy_year=? GROUP BY status').all(groupId, fy);
+        for (const c of obsCounts) {
+            if (c.status === 'open') obsOpen = c.cnt;
+            if (c.status === 'in_progress') obsInProgress = c.cnt;
+            if (c.status === 'resolved') obsResolved = c.cnt;
+            if (c.status === 'closed') obsClosed = c.cnt;
+        }
+    }
+
+    res.json({
+        milestones: { total: totalCells, completed: msCompleted, in_progress: msInProgress, pending: totalCells - msCompleted - msInProgress },
+        observations: { open: obsOpen, in_progress: obsInProgress, resolved: obsResolved, closed: obsClosed, total: obsOpen + obsInProgress + obsResolved + obsClosed }
+    });
+});
+
 // ===== START SERVER =====
 const PORT = parseInt(getSetting('dashboard_port') || process.env.PORT || '3456');
 app.listen(PORT, () => {
-    console.log(`\n  TallyVision API Server (v4 - Optimized Dynamic TB)`);
+    console.log(`\n  TallyVision API Server (v4 - Per-Client DB Architecture)`);
     console.log(`  http://localhost:${PORT}`);
-    console.log(`  Database: ${getDbPath()}\n`);
+    console.log(`  Master DB: ${require('./db/setup').getMasterDbPath()}`);
+    console.log(`  Client DBs: ${require('./db/setup').getClientDbDir()}\n`);
 });
+
+// Graceful shutdown — close all cached DB connections
+process.on('SIGINT', () => { dbManager.closeAll(); process.exit(0); });
+process.on('SIGTERM', () => { dbManager.closeAll(); process.exit(0); });
 
 module.exports = app;
