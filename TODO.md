@@ -1,6 +1,6 @@
-# TallyVision 2.0 - Project Roadmap & Status
+# TallyVision - Project Roadmap & Status
 
-**Last Updated:** March 2026 | **Current Version:** 3.0.0
+**Last Updated:** April 2026 | **Current Version:** 4.0.0
 
 ---
 
@@ -13,65 +13,87 @@
  Core Platform          [####################] 100%  COMPLETE
  Tally Integration      [####################] 100%  COMPLETE
  Dashboard UI           [####################] 100%  COMPLETE
+ Per-Client DB Split    [####################] 100%  COMPLETE  (NEW v4.0)
  Excel Upload System    [####################] 100%  COMPLETE
  CFO Report (DOCX)      [####################] 100%  COMPLETE
- PDF/Excel Reports      [################----]  80%  IN PROGRESS
  Multi-Company          [####################] 100%  COMPLETE
  Pharma Analytics       [####################] 100%  COMPLETE
  Stock Analytics        [####################] 100%  COMPLETE
+ Forecast Module        [####################] 100%  COMPLETE  (NEW v4.0)
+ VCFO Tracker           [####################] 100%  COMPLETE
+ Audit Compliance       [####################] 100%  COMPLETE
+ Client Portal          [####################] 100%  COMPLETE
+ Company Groups         [####################] 100%  COMPLETE
+ Allocation Rules       [####################] 100%  COMPLETE
+ Budgeting              [####################] 100%  COMPLETE
+ PDF/Excel Reports      [################----]  80%  IN PROGRESS
  Scheduled Sync         [####----------------]  20%  PLANNED
- User Authentication    [--------------------]   0%  PLANNED
- Cloud Deployment       [--------------------]   0%  PLANNED
+ Cloud Deployment       [########------------]  40%  IN PROGRESS
 
- Overall Progress:      [###############-----]  75%
+ Overall Progress:      [#################---]  85%
 ```
 
 ---
 
 ## Completed Features
 
-### v3.0.0 (Current Release - March 2026)
+### v4.0.0 (Current Release - April 2026)
 
 ```
  +------------------------------------------------------------------+
- |                    v3.0.0 FEATURE MAP                             |
+ |                    v4.0.0 FEATURE MAP                             |
  +------------------------------------------------------------------+
  |                                                                    |
- |  SUPPLEMENTARY EXCEL UPLOAD SYSTEM                                |
+ |  PER-CLIENT DATABASE ARCHITECTURE                                 |
  |  +--------------------+  +---------------------+  +-----------+  |
- |  | File Manager       |  | Category System     |  | Parser    |  |
- |  | - Drag & drop      |  | - revenue           |  | - Clean   |  |
- |  | - Multi-file       |  | - closing_stock     |  | - Messy   |  |
- |  | - Delete/manage    |  | - direct_income     |  | - Auto    |  |
+ |  | master.db          |  | clients/group_N.db  |  | Auto      |  |
+ |  | - Settings         |  | - Trial Balance     |  | Migration |  |
+ |  | - Companies        |  | - Vouchers          |  | - On 1st  |  |
+ |  | - Groups           |  | - Forecasts         |  |   startup |  |
+ |  | - Users            |  | - Budgets           |  | - Backup  |  |
+ |  | - Audit/VCFO       |  | - Excel data        |  |   legacy  |  |
  |  +--------------------+  +---------------------+  +-----------+  |
  |                                                                    |
- |  CLOSING STOCK ANALYSIS           PHARMA SALES ANALYTICS          |
+ |  PROXY-BASED QUERY ROUTING          DATA MIGRATION                |
  |  +-------------------------+      +-------------------------+     |
- |  | - Expiry risk (3 tiers) |      | - Drug revenue/profit   |     |
- |  | - Slow-moving detection |      | - Doctor revenue        |     |
- |  | - Supplier concentration|      | - Bill analytics        |     |
- |  | - 6 KPI cards + charts  |      | - Margin analysis       |     |
+ |  | - Transparent to 226+  |      | - Group add/remove      |     |
+ |  |   existing db.prepare  |      | - Company delete        |     |
+ |  | - Table name detection  |      | - Group delete          |     |
+ |  | - Request-scoped client |      | - Standalone <-> group  |     |
  |  +-------------------------+      +-------------------------+     |
  |                                                                    |
- |  ENHANCED CFO REPORT (DOCX)                                      |
+ |  FORECAST MODULE (FC NAMESPACE)                                   |
  |  +------------------------------------------------------------+  |
- |  | Sec 1: Executive Summary (enhanced with supplementary)     |  |
- |  | Sec 2: Profitability + 2.5 Pharma Sales Insights           |  |
- |  | Sec 3: Inventory & Stock Health (NEW - expiry/slow/suppl)  |  |
- |  | Sec 4: Liquidity & Working Capital                         |  |
- |  | Sec 5: Statutory & Tax Compliance                          |  |
- |  | Sec 6: Key Action Items (NEW - auto-generated)             |  |
+ |  | 5 Top Tabs: Revenue, COGS, OpEx, Other Income, Other Exp   |  |
+ |  | 10 Category Sub-Tabs per tab                                |  |
+ |  | 4 Methods: Manual, Growth %, Recurring, Seasonal            |  |
+ |  | Modal editors, P&L report, Overview dashboard               |  |
  |  +------------------------------------------------------------+  |
  |                                                                    |
- |  OTHER IMPROVEMENTS                                               |
- |  - Multi-company geographic filters (Type/State/City/Location)   |
- |  - Dynamic section numbering in reports                          |
- |  - KPI card chevron arrows + click-through navigation            |
- |  - Chart x-axis decimal removal                                  |
- |  - Closing stock snapshot logic (latest month, not cumulative)   |
- |  - Direct income analytics dashboard                             |
+ |  SYNC DUPLICATION PREVENTION                                      |
+ |  - UNIQUE constraints (M24) on balance_sheet, bills_outstanding  |
+ |  - INSERT OR IGNORE for bills_outstanding sync                   |
+ |  - DELETE-then-INSERT pattern preserved as primary safeguard     |
+ |  - Graceful shutdown: all cached DB connections closed            |
  +------------------------------------------------------------------+
 ```
+
+### v3.0.0 (March 2026)
+- [x] Supplementary Excel Upload System (File Manager, drag-drop, 3 categories)
+- [x] Closing Stock Analysis Dashboard (expiry risk, slow-moving, supplier concentration)
+- [x] Pharma Sales Analytics (drug/doctor revenue/profit breakdowns)
+- [x] Direct Income Analytics (Healthplix/clinic revenue parsing)
+- [x] Enhanced CFO Report (DOCX) — 6 sections with pharma, inventory, action items
+- [x] Dynamic section numbering in reports
+- [x] Multi-company geographic filters (Type/State/City/Location)
+- [x] Client Portal (separate login, read-only, per-company access)
+- [x] VCFO Tracker (action items, status tracking, bulk actions)
+- [x] Audit Compliance (milestones, observations, seed templates)
+- [x] Allocation Rules (cost centre allocation engine)
+- [x] Company Groups (CRUD, member management)
+- [x] Cloud Publish endpoint (streaming to PostgreSQL)
+- [x] KPI card chevron arrows + click-through navigation
+- [x] Chart x-axis decimal removal
 
 ### v2.1.0 (FIX-23)
 - [x] Bare Collection API for vouchers (crash-proof extraction)
@@ -105,20 +127,22 @@
  [HIGH]     Tally SYSTEM Formulae crash some DBs     WORKAROUND (Bare API)
  [MEDIUM]   PDF report missing supplementary data    TODO
  [MEDIUM]   Excel report missing supplementary data  TODO
+ [MEDIUM]   Concurrent dashboard requests may        MITIGATED (single-threaded)
+            route to wrong client DB if async
  [LOW]      node-cron imported but not active         DEFERRED
  [LOW]      Licenses table unused                     DEFERRED
  [LOW]      TDS section is placeholder only           DEFERRED
- [LOW]      Audit status section is placeholder       DEFERRED
 ```
 
 ### Detail on Workarounds
 
 | # | Issue | Root Cause | Current Workaround |
 |---|-------|-----------|-------------------|
-| 1 | Purchase vouchers missing P&L groups | Tally API returns BS ledgers (party names) instead of P&L groups in `AllLedgerEntries` | Use Trial Balance data for Purchase amounts instead of voucher aggregation |
-| 2 | SYSTEM Formulae crashes | Certain Tally company DBs reject formula-based queries | Bare Collection API with no filters — fetch all, filter in JS |
-| 3 | Collection API ignores date filters | `SVFROMDATE`/`SVTODATE` not respected | Post-filter results in JavaScript by date range |
-| 4 | UTF-16LE encoding required | Tally silently ignores UTF-8 requests | All XML requests/responses encoded as UTF-16LE |
+| 1 | Purchase vouchers missing P&L groups | Tally API returns BS ledgers (party names) instead of P&L groups | Use Trial Balance data for Purchase amounts |
+| 2 | SYSTEM Formulae crashes | Certain Tally company DBs reject formula-based queries | Bare Collection API with no filters |
+| 3 | Collection API ignores date filters | `SVFROMDATE`/`SVTODATE` not respected | Post-filter results in JavaScript |
+| 4 | UTF-16LE encoding required | Tally silently ignores UTF-8 requests | All XML encoded as UTF-16LE |
+| 5 | `_activeClientDb` global for proxy routing | Could theoretically mis-route during concurrent async requests | Sync uses actual clientDb (not proxy); `syncInProgress` prevents concurrent syncs; better-sqlite3 is synchronous |
 
 ---
 
@@ -152,21 +176,20 @@
 
 ### Medium Priority
 
-- [ ] **Scheduled Auto-Sync** - Activate `node-cron` for automatic Tally sync at configurable intervals
-- [ ] **Data Validation on Upload** - Warn users about missing columns, invalid dates, or suspicious values in Excel uploads
-- [ ] **Export Dashboard as PDF** - One-click PDF export of the current dashboard view with all charts
-- [ ] **Comparison Reports** - Side-by-side comparison of two periods (e.g., Feb vs Jan, Q4 vs Q3)
-- [ ] **Budget vs Actual** - Upload budget data and compare against Tally actuals
+- [ ] **Scheduled Auto-Sync** — Activate `node-cron` for automatic Tally sync at configurable intervals
+- [ ] **Data Validation on Upload** — Warn users about missing columns, invalid dates in Excel uploads
+- [ ] **Export Dashboard as PDF** — One-click PDF export of current dashboard view
+- [ ] **Comparison Reports** — Side-by-side comparison of two periods
+- [ ] **Standalone DB Cleanup** — Auto-delete empty standalone_*.db files after company moves to group
 
 ### Low Priority
 
-- [ ] **User Authentication** - Login system for multi-user access
-- [ ] **Cloud Deployment** - Docker containerization + cloud hosting support
-- [ ] **Email Reports** - Scheduled email delivery of CFO reports
-- [ ] **TDS Section** - Complete TDS compliance section in reports (currently placeholder)
-- [ ] **Audit Status** - Complete audit status section in reports (currently placeholder)
-- [ ] **Dark Mode** - Dashboard theme toggle
-- [ ] **Mobile Responsive** - Optimize dashboard for tablet/mobile viewing
+- [ ] **Cloud Deployment** — Docker containerization + cloud hosting support
+- [ ] **Email Reports** — Scheduled email delivery of CFO reports
+- [ ] **TDS Section** — Complete TDS compliance section in reports
+- [ ] **Dark Mode** — Dashboard theme toggle (CSS variables already in place)
+- [ ] **Mobile Responsive** — Optimize dashboard for tablet/mobile viewing
+- [ ] **Per-Request DB Binding** — Replace global `_activeClientDb` with `req.clientDb` for true async safety
 
 ---
 
@@ -181,31 +204,31 @@
  | v1.0  Basic extraction + dashboard                               |
  | v2.0  Dynamic TB engine + redesigned dashboard                   |
  | v2.1  Bare Collection API + crash-proof extraction               |
- | v3.0  Supplementary uploads + enhanced CFO report                |
+ | v3.0  Supplementary uploads + enhanced CFO report + client portal|
  +------------------------------------------------------------------+
                                     |
                                     v
- Q2 2026 (PLANNED)
+ Q2 2026 (CURRENT)
  +------------------------------------------------------------------+
- | v3.1  PDF/Excel report parity with DOCX                         |
- | v3.2  Scheduled auto-sync + data validation                     |
- | v3.3  Comparison reports + budget vs actual                      |
+ | v4.0  Per-client DB architecture + forecast module        DONE   |
+ | v4.1  PDF/Excel report parity with DOCX                  TODO   |
+ | v4.2  Scheduled auto-sync + data validation               TODO   |
  +------------------------------------------------------------------+
                                     |
                                     v
  Q3 2026 (PLANNED)
  +------------------------------------------------------------------+
- | v4.0  User authentication + multi-tenant support                 |
- | v4.1  Cloud deployment (Docker + CI/CD)                          |
- | v4.2  Email report delivery                                      |
+ | v5.0  Cloud deployment (Docker + CI/CD)                          |
+ | v5.1  Email report delivery                                      |
+ | v5.2  Comparison reports + dashboard PDF export                  |
  +------------------------------------------------------------------+
                                     |
                                     v
  Q4 2026 (PLANNED)
  +------------------------------------------------------------------+
- | v5.0  Mobile responsive dashboard                                |
- | v5.1  AI-powered insights (trend prediction, anomaly detection)  |
- | v5.2  Multi-branch consolidation                                 |
+ | v6.0  Mobile responsive dashboard                                |
+ | v6.1  AI-powered insights (trend prediction, anomaly detection)  |
+ | v6.2  Multi-tenant cloud with user management                    |
  +------------------------------------------------------------------+
 ```
 
@@ -215,60 +238,40 @@
 
 | Date | Decision | Rationale |
 |------|----------|-----------|
+| Apr 2026 | Per-client DB split | Data isolation between company groups; no cross-client data leaks |
+| Apr 2026 | Proxy-based query routing | 226+ db.prepare() calls — Proxy avoids refactoring every endpoint |
+| Apr 2026 | Auto-migration on startup | Zero manual effort; backup preserved as tallyvision_backup.db |
+| Apr 2026 | Actual clientDb for sync | Async safety — Proxy's _activeClientDb could change during await |
+| Apr 2026 | FC namespace for forecast | Replaces old inline JS; 5 tabs + 10 categories + 4 methods |
 | Mar 2026 | SQLite over PostgreSQL | Single-user desktop app, no network DB needed |
-| Mar 2026 | No frontend framework | Dashboard is a single SPA, complexity doesn't warrant React/Vue |
-| Mar 2026 | In-memory TB engine over SQL JOINs | ~8ms query time vs ~200ms with complex SQL joins |
+| Mar 2026 | No frontend framework | Single SPA, complexity doesn't warrant React/Vue |
+| Mar 2026 | In-memory TB engine | ~8ms query time vs ~200ms with complex SQL joins |
 | Mar 2026 | Bare Collection API | SYSTEM Formulae crash on some Tally DBs |
-| Mar 2026 | Snapshot logic for closing stock | Prevents duplicate accumulation across months |
-| Mar 2026 | Dynamic section numbering in DOCX | Sections are conditional; prevents gaps in numbering |
-| Mar 2026 | `docx` npm package over raw XML | Faster development, type-safe, well-maintained |
+| Mar 2026 | Dynamic section numbering | Conditional sections; prevents gaps in numbering |
 
 ---
 
-## Contributing
-
-```
- DEVELOPMENT WORKFLOW
- ====================
-
- 1. Clone repo
-    git clone https://github.com/Laaxxmm/Merger-Tally.git
-
- 2. Install dependencies
-    npm install
-
- 3. Start Tally Prime on port 9000
-
- 4. Run server
-    npm start
-
- 5. Open dashboard
-    http://localhost:3456
-
- 6. Make changes and test
-
- 7. Push to master
-    git add <files>
-    git commit -m "feat: description"
-    git push origin master
-```
-
-### Key Files to Know
+## Key Files Reference
 
 ```
  src/
  +-- backend/
- |   +-- server.js              # 2,979 lines - Main API server
- |   +-- docx-generator.js      #   794 lines - Word report generator
- |   +-- report-generator.js    #   535 lines - PDF/Excel generators
+ |   +-- server.js              # ~6,200 lines - Main API (130+ endpoints)
+ |   +-- docx-generator.js      #    794 lines - Word report generator
+ |   +-- report-generator.js    #    535 lines - PDF/Excel generators
+ |   +-- tally-connector.js     #    178 lines - TCP/XML Tally comms
+ |   +-- cfo-review-generator.js#            - CFO review logic
  |   +-- db/
- |   |   +-- setup.js           #   444 lines - Database schema
+ |   |   +-- setup.js           #   ~700 lines - Split schema + migrations
+ |   |   +-- db-manager.js      #   ~330 lines - Per-client DB routing
  |   +-- extractors/
- |       +-- data-extractor.js  #   730 lines - Tally data extraction
+ |       +-- data-extractor.js  #    730 lines - Tally data extraction
+ |       +-- xml-templates.js   #    213 lines - TDL XML templates
  +-- frontend/
-     +-- dashboard.html         # 3,539 lines - Single-page dashboard
+     +-- dashboard.html         # ~13,000 lines - Single-page dashboard
+     +-- client-login.html      #            - Client portal login
 ```
 
 ---
 
-*Document generated: March 2026 — TallyVision v3.0.0*
+*Document generated: April 2026 — TallyVision v4.0.0*

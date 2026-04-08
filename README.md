@@ -28,8 +28,8 @@ TallyVision combines real-time Tally financial data with supplementary Excel upl
  |           |             +---------+-----------+  |
  |           v                       v              |
  |  +------------------------------------------+   |
- |  |         SQLite Database                   |   |
- |  |  (tallyvision.db - WAL mode)              |   |
+ |  |     Per-Client SQLite Databases           |   |
+ |  |  master.db  +  clients/group_*.db         |   |
  |  +------------------------------------------+   |
  |           |                                      |
  |  +------------------------------------------+   |
@@ -56,7 +56,9 @@ TallyVision combines real-time Tally financial data with supplementary Excel upl
 
 ```
 +------------------------------------------------------------------------+
-|  HEADER:  TallyVision Logo  |  Type  State  City  Location  |  Date   |
+|  SIDEBAR:  TallyVision  |  Overview  Table  Forecast  Variance  VCFO   |
++------------------------------------------------------------------------+
+|  HEADER:  Tally Status  |  Group  Type  State  City  Location  |  Date |
 +------------------------------------------------------------------------+
 |                                                                        |
 |  +----------+  +----------+  +----------+  +----------+  +----------+ |
@@ -85,17 +87,7 @@ TallyVision combines real-time Tally financial data with supplementary Excel upl
 |  | YTD Monthly Trend (Revenue vs Expenses + GP/NP)      |      |       |
 |  | [============== Bar + Line Chart =================]  |      |       |
 |  +-----------------------------------------------------+      |       |
-|                                                                |       |
 +----------------------------------------------------------------+-------+
-          |                                                      |
-          v                                                      v
-  +---------------------------+                  +-------------------------------+
-  |  DRILL-DOWN OVERLAY       |                  |  CLOSING STOCK ANALYSIS       |
-  |  Pie chart + Table        |                  |  Expiry Risk, Slow-Moving,    |
-  |  Breadcrumb navigation    |                  |  Stockist/Manufacturer charts |
-  |  Multi-level group        |                  |  Tables with batch details    |
-  |  hierarchy                |                  +-------------------------------+
-  +---------------------------+
 ```
 
 ---
@@ -109,74 +101,60 @@ TallyVision combines real-time Tally financial data with supplementary Excel upl
 | **Interactive Charts** | Doughnut charts for Revenue, Direct & Indirect Expenses with click-through |
 | **YTD Trend** | Monthly bar chart with Revenue vs Expenses + GP/NP trend lines |
 | **Drill-Down** | Click any KPI or chart segment for pie + table with breadcrumb group navigation |
-| **Multi-Company** | Geographic filters (Type, State, City, Location) for multi-branch analytics |
+| **Multi-Company** | Company groups + geographic filters (Type, State, City, Location) |
 | **Date Range** | Flexible period selector with year-to-date and custom date ranges |
 
-### Supplementary Analytics (Excel Uploads)
+### Per-Client Database Architecture (v4.0)
 
 ```
-+-------------------------------------------+
-|          FILE MANAGER                     |
-|  +-------------------------------------+ |
-|  | Drag & Drop Zone                     | |
-|  |  [Drop Excel files here]            | |
-|  +-------------------------------------+ |
-|                                           |
-|  Categories:                              |
-|  +----------+ +----------+ +----------+  |
-|  | Revenue  | | Closing  | | Direct   |  |
-|  | (Pharma  | | Stock    | | Income   |  |
-|  |  billing)| | (Expiry  | | (Health- |  |
-|  |          | |  analysis| |  plix)   |  |
-|  +----------+ +----------+ +----------+  |
-|                                           |
-|  Uploaded Files Table:                    |
-|  File Name | Category | Period | Actions  |
-+-------------------------------------------+
+data/
+  master.db                    <-- Global: settings, companies, groups, users
+  clients/
+    group_2.db                 <-- All company data for group "Magnacode"
+    group_7.db                 <-- All company data for group "ABC Corp"
+    standalone_42.db           <-- Ungrouped company 42's data
 ```
+
+| Feature | Description |
+|---------|-------------|
+| **Data Isolation** | Each company group gets its own SQLite database file |
+| **Auto-Migration** | Seamlessly splits existing single-DB on first startup |
+| **Transparent Routing** | Proxy-based query routing — existing code unchanged |
+| **Group Data Migration** | Moving companies between groups auto-migrates data |
+| **UNIQUE Constraints** | Prevents data duplication on re-sync |
+
+### Forecast Module (v4.0)
+| Feature | Description |
+|---------|-------------|
+| **5 Top Tabs** | Revenue, COGS, OpEx, Other Income, Other Expenses |
+| **10 Category Sub-Tabs** | Sales, Services, Materials, Labor, Marketing, Payroll, etc. |
+| **4 Forecast Methods** | Manual, Growth %, Recurring, Seasonal |
+| **Modal Editors** | Add/edit items with method-specific forms |
+| **P&L Report** | Forecast P&L with monthly breakdown |
+| **Overview Dashboard** | Summary KPIs and charts |
+
+### Virtual CFO (vCFO) Tracker
+| Feature | Description |
+|---------|-------------|
+| **Action Items** | Track compliance, filings, and advisory tasks |
+| **Status Tracking** | In Progress, Completed, Overdue states |
+| **Bulk Actions** | Mass-update statuses |
+| **Summary Dashboard** | KPI metrics for tracker progress |
+
+### Audit & Compliance
+| Feature | Description |
+|---------|-------------|
+| **Milestones** | Track audit milestones with completion status |
+| **Observations** | Record and manage audit findings |
+| **Seed Templates** | Pre-built milestone templates |
+
+### Supplementary Analytics (Excel Uploads)
 
 | Module | Data Source | Analytics Provided |
 |--------|-----------|-------------------|
 | **Pharma Revenue** | Monthly billing Excel files | Drug revenue/profit rankings, doctor revenue, bill analysis |
 | **Closing Stock** | Stock inventory Excel files | Expiry risk, slow-moving inventory, stockist/manufacturer concentration |
 | **Direct Income** | Healthplix/clinic reports | Revenue per branch, doctor-wise income |
-| **Revenue (General)** | Branch-wise billing data | Location-wise revenue breakdowns |
-
-### Closing Stock Analysis Dashboard
-
-```
-+------------------------------------------------------------------------+
-|  As at February 2026 * 2 months uploaded                               |
-+------------------------------------------------------------------------+
-|  +----------+  +----------+  +----------+  +----------+  +----------+ |
-|  | Total    |  | Purchase |  | Margin   |  | Active   |  | Total    | |
-|  | Stock    |  | Value    |  |   %      |  | SKUs     |  | Batches  | |
-|  | (MRP)    |  |          |  |          |  |          |  |          | |
-|  +----------+  +----------+  +----------+  +----------+  +----------+ |
-|                                                                        |
-|  +---------------------------+  +-----------------------------------+ |
-|  | Expiry Risk (Pie)         |  | Stock by Manufacturer (Bar)       | |
-|  |   Safe / Near-Expiry /    |  |   Top 10 manufacturers by value   | |
-|  |   Expired breakdown       |  |                                   | |
-|  +---------------------------+  +-----------------------------------+ |
-|                                                                        |
-|  +---------------------------+  +-----------------------------------+ |
-|  | Monthly Comparison (Bar)  |  | Top Stockists (Bar)               | |
-|  |   Stock value across      |  |   Top 10 stockists by value       | |
-|  |   uploaded months         |  |                                   | |
-|  +---------------------------+  +-----------------------------------+ |
-|                                                                        |
-|  +------------------------------------------------------------------+ |
-|  | Expired Batches Table                                             | |
-|  | Product | Manufacturer | Batch | Expiry | Qty | MRP Value        | |
-|  +------------------------------------------------------------------+ |
-|                                                                        |
-|  +------------------------------------------------------------------+ |
-|  | Slow-Moving Inventory Table (received > 1 year ago)               | |
-|  | Product | Manufacturer | Received | Qty | Value                  | |
-|  +------------------------------------------------------------------+ |
-+------------------------------------------------------------------------+
-```
 
 ### CFO Insights Report (Word DOCX)
 
@@ -185,50 +163,20 @@ One-click download of a professional CFO-grade report with 6 sections:
 ```
 +------------------------------------------------------------------+
 |                    CFO Insights Report                            |
-|                    All Companies                                  |
-|                    Period: Feb 2026                                |
 +------------------------------------------------------------------+
-|                                                                    |
-|  1. EXECUTIVE SUMMARY                                             |
-|     Revenue, NP, Cash KPIs + narrative bullets                    |
-|     + Expired stock alerts, near-expiry warnings                  |
-|     + Pharma sales highlights                                     |
-|                                                                    |
-|  2. PROFITABILITY & OPERATIONS                                    |
-|     2.1 P&L Comparison (MoM + YoY)                               |
-|     2.2 Geographic P&L Breakdown                                  |
-|     2.3 Revenue Concentration (Top 5)                             |
-|     2.4 Operating Expense Trends (6 months)                       |
-|     2.5 Pharma Sales Insights *NEW*                               |
-|         - Drug revenue & profit rankings                          |
-|         - Doctor-wise revenue                                     |
-|                                                                    |
-|  3. INVENTORY & STOCK HEALTH *NEW*                                |
-|     3.1 Stock Position Summary                                    |
-|     3.2 Expiry Risk Analysis (safe/near-expiry/expired)           |
-|     3.3 Slow-Moving Inventory                                     |
-|     3.4 Supplier Concentration                                    |
-|                                                                    |
-|  4. LIQUIDITY & WORKING CAPITAL                                   |
-|     Cash Position, AR Ageing, AP Ageing                           |
-|                                                                    |
-|  5. STATUTORY & TAX COMPLIANCE                                    |
-|     GST Summary, TDS/TCS, Compliance Calendar                    |
-|                                                                    |
-|  6. KEY ACTION ITEMS *NEW*                                        |
-|     Auto-generated with priority flags:                           |
-|     [HIGH] Expired stock write-off review                         |
-|     [HIGH] Near-expiry clearance pricing                          |
-|     [MED]  Slow-moving inventory liquidation                      |
-|     [MED]  AR overdue recovery escalation                         |
-|                                                                    |
+|  1. EXECUTIVE SUMMARY         KPIs + narrative bullets            |
+|  2. PROFITABILITY & OPS       P&L comparison, geographic, pharma  |
+|  3. INVENTORY & STOCK HEALTH  Expiry risk, slow-moving, supplier  |
+|  4. LIQUIDITY & WORKING CAP   Cash, AR/AP ageing                  |
+|  5. STATUTORY & TAX           GST summary, compliance calendar    |
+|  6. KEY ACTION ITEMS          Auto-generated priority flags       |
 +------------------------------------------------------------------+
 ```
 
 ### Financial Reports & Statements
 | Report | Formats | Description |
 |--------|---------|-------------|
-| **CFO Insights** | DOCX (Word) | Full narrative report with tables and action items |
+| **CFO Insights** | DOCX / PDF / XLSX | Full narrative report with tables and action items |
 | **Trial Balance** | View + Excel | Monthly period-end balances |
 | **AR Ageing** | View + Excel/PDF | Debtor bills with 0-30/31-60/61-90/90+ day buckets |
 | **AP Ageing** | View + Excel/PDF | Creditor bills with ageing |
@@ -239,8 +187,15 @@ One-click download of a professional CFO-grade report with 6 sections:
 - **One-click sync** from the Settings panel
 - **Smart chunking** — TB extracted month-by-month (12 requests/year)
 - **Bare Collection API** — No SYSTEM Formulae (crash-proof)
+- **Incremental sync** — Skips historical months already synced
 - **Force Resync** option for full re-extraction
 - **Live progress bar** with status updates
+
+### Client Portal
+- **Separate login** at `/client/login`
+- **Read-only access** — clients can view dashboards, not modify data
+- **Per-company access control** — each client user sees only their assigned companies
+- **Feature toggles** — control which features each client can access
 
 ---
 
@@ -268,10 +223,7 @@ cd Merger-Tally
 # Install dependencies
 npm install
 
-# Initialize the database
-npm run setup-db
-
-# Start the server
+# Start the server (auto-creates database on first run)
 npm start
 ```
 
@@ -289,14 +241,6 @@ Step 1                Step 2              Step 3              Step 4
 | Prime    |         | :3456    |        | Settings  |       | Charts,  |
 +----------+         +----------+        +-----------+       | Reports  |
                                                               +----------+
-                                               |
-                                               v
-                                         +-----------+
-                                         | Upload    |
-                                         | Excel     |
-                                         | files via |
-                                         | File Mgr  |
-                                         +-----------+
 ```
 
 1. **Start Tally Prime** with companies open
@@ -313,28 +257,36 @@ Step 1                Step 2              Step 3              Step 4
 ```
 TallyVision_2.0/
 +-- package.json
-+-- README.md
-+-- HANDOFF.md
-+-- TODO.md
++-- README.md                          # This file
++-- HANDOFF.md                         # Developer handoff document
++-- TODO.md                            # Roadmap & status tracker
++-- ARCHITECTURE.md                    # Database & system architecture
++-- CHANGELOG.md                       # Version history & release notes
 +-- src/
 |   +-- backend/
-|   |   +-- server.js                 # Express API + Dynamic TB + Upload handlers (2,979 lines)
-|   |   +-- docx-generator.js         # CFO Word report builder (794 lines)
-|   |   +-- report-generator.js       # PDF + Excel report engine (535 lines)
-|   |   +-- tally-connector.js        # TCP/XML communication with Tally (178 lines)
-|   |   +-- run-extraction.js         # CLI extraction runner
+|   |   +-- server.js                  # Express API server (~6,200 lines)
+|   |   +-- docx-generator.js          # CFO Word report builder (794 lines)
+|   |   +-- report-generator.js        # PDF + Excel report engine (535 lines)
+|   |   +-- tally-connector.js         # TCP/XML Tally communication (178 lines)
+|   |   +-- cfo-review-generator.js    # CFO review report logic
 |   |   +-- db/
-|   |   |   +-- setup.js              # SQLite schema (17 tables, migrations) (444 lines)
+|   |   |   +-- setup.js              # SQLite schema — master + client (split)
+|   |   |   +-- db-manager.js         # Per-client DB routing & migration
 |   |   +-- extractors/
-|   |       +-- xml-templates.js      # TDL XML templates for Tally (213 lines)
-|   |       +-- data-extractor.js     # Chunked extraction engine (730 lines)
+|   |       +-- data-extractor.js      # Chunked extraction engine (730 lines)
+|   |       +-- xml-templates.js       # TDL XML templates for Tally (213 lines)
 |   +-- frontend/
-|       +-- dashboard.html            # Single-page app (3,539 lines)
+|       +-- dashboard.html             # Single-page app (~13,000 lines)
+|       +-- client-login.html          # Client portal login page
 +-- data/
-|   +-- tallyvision.db               # SQLite database (auto-created)
-|   +-- uploads/                      # Uploaded Excel files (organized by company/category)
+|   +-- master.db                      # Global tables (auto-created)
+|   +-- clients/
+|   |   +-- group_*.db                 # Per-group company data
+|   |   +-- standalone_*.db            # Ungrouped company data
+|   +-- tallyvision_backup.db          # Pre-migration backup (if migrated)
+|   +-- uploads/                       # Uploaded Excel files
 +-- .claude/
-    +-- launch.json                   # Dev server config
+    +-- launch.json                    # Dev server config
 ```
 
 ---
@@ -350,47 +302,48 @@ TallyVision_2.0/
    XML/HTTP:9000            POST /api/upload
          |                          |
 +--------v--------------------------v---------+
-|            EXPRESS REST API                  |
-|                                             |
-|  Tally Endpoints       Upload Endpoints     |
-|  /api/dashboard/*      /api/upload/*        |
-|  /api/sync/*           /api/upload/files    |
-|  /api/reports/*        /api/upload/pharma-* |
-|                        /api/upload/closing-*|
-|                                             |
-|  +---------------------------------------+  |
-|  |         DYNAMIC TB ENGINE             |  |
-|  |  buildLedgerGroupMap()                |  |
-|  |  buildPLGroupSets()                   |  |
-|  |  computePLFlow() / computeBSClosing() |  |
-|  +---------------------------------------+  |
-|                                             |
-|  +---------------------------------------+  |
-|  |         REPORT GENERATORS             |  |
-|  |  CFO Word (docx-generator.js)         |  |
-|  |  PDF / Excel (report-generator.js)    |  |
-|  +---------------------------------------+  |
+|            EXPRESS REST API (130+ endpoints) |
+|                                              |
+|  +----------------------------------------+ |
+|  |     Proxy-Based DB Routing             | |
+|  |  SQL query --> detect table name -->   | |
+|  |  route to masterDb or clientDb         | |
+|  +----------------------------------------+ |
+|                                              |
+|  +----------------------------------------+ |
+|  |     DYNAMIC TB ENGINE                  | |
+|  |  buildLedgerGroupMap() (~8ms)          | |
+|  |  buildPLGroupSets()                    | |
+|  |  computePLFlow() / computeBSClosing()  | |
+|  +----------------------------------------+ |
+|                                              |
+|  +----------------------------------------+ |
+|  |     REPORT GENERATORS                  | |
+|  |  CFO Word (docx-generator.js)          | |
+|  |  PDF / Excel (report-generator.js)     | |
+|  +----------------------------------------+ |
 +---------------------+-----------------------+
                       |
          +------------v-----------+
-         |    SQLite Database     |
-         |    (17 tables)         |
+         |  Per-Client SQLite DBs |
          |                        |
-         |  Tally Data:           |
+         |  master.db:            |
+         |    companies           |
+         |    company_groups      |
+         |    app_settings        |
+         |    client_users        |
+         |    vcfo_tracker_*      |
+         |    audit_*             |
+         |                        |
+         |  clients/group_N.db:   |
          |    trial_balance       |
          |    vouchers            |
          |    account_groups      |
          |    bills_outstanding   |
          |    stock_summary       |
-         |                        |
-         |  Upload Data:          |
+         |    forecast_*          |
+         |    budgets             |
          |    excel_data          |
-         |    uploaded_files      |
-         |                        |
-         |  System:               |
-         |    companies           |
-         |    app_settings        |
-         |    sync_log            |
          +------------------------+
 ```
 
@@ -421,16 +374,39 @@ TallyVision_2.0/
 | GET | `/api/dashboard/receivable-ageing` | Debtor ageing with day buckets |
 | GET | `/api/dashboard/payable-ageing` | Creditor ageing |
 | GET | `/api/dashboard/stock-summary` | Inventory valuation |
+| GET | `/api/dashboard/gst-summary` | GST breakdown by rate |
+| GET | `/api/dashboard/cost-centre-analysis` | Cost centre profitability |
+| GET | `/api/dashboard/payroll-summary` | Payroll data aggregation |
 
 ### Excel Upload & Analytics
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| POST | `/api/upload` | Upload Excel file with company/category/period |
-| GET | `/api/upload/files` | List uploaded files with metadata |
-| DELETE | `/api/upload/files/:id` | Delete an uploaded file |
+| POST | `/api/upload/excel` | Upload Excel file with company/category/period |
+| GET | `/api/upload/list` | List uploaded files with metadata |
+| GET | `/api/upload/grid` | Uploaded files grid view |
+| DELETE | `/api/upload/:uploadId` | Delete an uploaded file |
 | GET | `/api/upload/pharma-analytics` | Drug/doctor revenue & profit analytics |
 | GET | `/api/upload/closing-stock-analytics` | Expiry, slow-moving, supplier analysis |
-| GET | `/api/upload/direct-income-analytics` | Branch/doctor income breakdowns |
+
+### Company Groups
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/api/company-groups` | List company groups with members |
+| POST | `/api/company-groups` | Create group (auto-migrates data) |
+| PUT | `/api/company-groups/:id` | Update group name/description |
+| DELETE | `/api/company-groups/:id` | Delete group (migrates data to standalone) |
+| POST | `/api/company-groups/:id/members/add` | Add company (migrates data) |
+| DELETE | `/api/company-groups/members/company/:id` | Remove company (migrates data) |
+
+### Forecasting & Budgeting
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET/POST | `/api/forecast/items` | Forecast line items CRUD |
+| POST | `/api/forecast/values` | Save forecast values |
+| GET | `/api/forecast/report/pnl` | Forecast P&L report |
+| GET/POST | `/api/forecast/scenarios` | Scenario management |
+| GET/POST | `/api/budgets` | Budget management |
+| GET | `/api/budgets/variance` | Budget vs Actual variance |
 
 ### Reports
 | Method | Endpoint | Description |
@@ -438,6 +414,9 @@ TallyVision_2.0/
 | GET | `/api/reports/download?format=docx` | CFO Insights Word report |
 | GET | `/api/reports/download?format=xlsx` | Excel report |
 | GET | `/api/reports/download?format=pdf` | PDF report |
+| GET | `/api/reports/profit-loss` | P&L statement |
+| GET | `/api/reports/balance-sheet` | Balance sheet |
+| GET | `/api/reports/cash-flow` | Cash flow statement |
 
 ### Sync & Settings
 | Method | Endpoint | Description |
@@ -455,21 +434,21 @@ TallyVision_2.0/
 | Component | Technology |
 |-----------|-----------|
 | Backend | Node.js + Express |
-| Database | SQLite via better-sqlite3 (WAL mode) |
+| Database | SQLite via better-sqlite3 (WAL mode, per-client split) |
 | XML Parsing | fast-xml-parser |
 | Reports | docx (Word), pdfkit (PDF), exceljs (Excel) |
 | Frontend | Vanilla JS, Tailwind CSS (CDN) |
 | Charts | Chart.js v4 (CDN) |
 | File Upload | multer + xlsx parser |
-| Icons | Font Awesome (CDN) |
+| Auth | bcryptjs + express-session |
 
 ---
 
 ## Data Privacy
 
 All data stays on your local machine:
-- Local SQLite database (`data/tallyvision.db`)
-- No outbound internet connections
+- Per-client SQLite databases (`data/master.db` + `data/clients/`)
+- No outbound internet connections (except CDN for frontend libs)
 - No cloud accounts or API keys required
 - Runs entirely offline after `npm install`
 
