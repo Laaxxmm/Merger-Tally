@@ -4177,6 +4177,336 @@ app.get('/api/reports/cash-flow', (req, res) => {
     }
 });
 
+// ===== MONTHLY FINANCIAL REPORT HELPERS =====
+
+function getFYMonths(fy) {
+    // fy = "2026-27" → ["2026-04","2026-05",...,"2027-03"]
+    const startYear = parseInt(fy.split('-')[0]);
+    const months = [];
+    for (let i = 0; i < 12; i++) {
+        const m = ((3 + i) % 12) + 1; // Apr=4, May=5, ..., Mar=3
+        const y = m >= 4 ? startYear : startYear + 1;
+        months.push(`${y}-${String(m).padStart(2, '0')}`);
+    }
+    return months;
+}
+
+function getMonthRange(monthStr) {
+    // "2026-04" → { from: "2026-04-01", to: "2026-04-30" }
+    const [y, m] = monthStr.split('-').map(Number);
+    const from = `${y}-${String(m).padStart(2, '0')}-01`;
+    const lastDay = new Date(y, m, 0).getDate();
+    const to = `${y}-${String(m).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+    return { from, to };
+}
+
+// ── Endpoint: Monthly Profit & Loss ──
+app.get('/api/reports/profit-loss-monthly', (req, res) => {
+    const ids = resolveIds(req);
+    if (!ids) return res.status(400).json({ error: 'No companies selected' });
+    const fy = req.query.fy;
+    if (!fy) return res.status(400).json({ error: 'fy parameter required (e.g. 2026-27)' });
+
+    try {
+        const months = getFYMonths(fy);
+
+        const sectionDefs = [
+            { key: 'revenue',          label: 'Revenue (Sales)',   field: 'revenue',          isExpense: false },
+            { key: 'directIncome',     label: 'Direct Income',     field: 'directIncome',     isExpense: false },
+            { key: 'purchase',         label: 'COGS (Purchase)',   field: 'purchase',          isExpense: true },
+            { key: 'directExpenses',   label: 'Direct Expenses',   field: 'directExpenses',   isExpense: true },
+            { key: 'indirectExpenses', label: 'Indirect Expenses', field: 'indirectExpenses', isExpense: true },
+            { key: 'indirectIncome',   label: 'Indirect Income',   field: 'indirectIncome',   isExpense: false },
+        ];
+
+        // Compute KPI data for each month
+        const monthlyKPI = {};
+        for (const m of months) {
+            const { from, to } = getMonthRange(m);
+            monthlyKPI[m] = computeKPIData(ids, from, to);
+        }
+
+        // Build sections
+        const sections = sectionDefs.map(def => {
+            const totals = {};
+            let grandTotal = 0;
+            for (const m of months) {
+                const val = monthlyKPI[m][def.field] || 0;
+                totals[m] = val;
+                grandTotal += val;
+            }
+            return { key: def.key, label: def.label, isExpense: def.isExpense, totals, grandTotal };
+        });
+
+        // Computed rows
+        const grossProfit = {}, grossMargin = {}, operatingExpenses = {}, otherIncome = {}, netProfit = {};
+        let gpTotal = 0, npTotal = 0;
+
+        for (const m of months) {
+            const kpi = monthlyKPI[m];
+            const gp = kpi.grossProfit || 0;
+            const np = kpi.netProfit || 0;
+            const revPlusDirectInc = (kpi.revenue || 0) + (kpi.directIncome || 0);
+
+            grossProfit[m] = gp;
+            grossMargin[m] = revPlusDirectInc !== 0 ? Math.round((gp / revPlusDirectInc) * 10000) / 100 : 0;
+            operatingExpenses[m] = kpi.indirectExpenses || 0;
+            otherIncome[m] = kpi.indirectIncome || 0;
+            netProfit[m] = np;
+
+            gpTotal += gp;
+            npTotal += np;
+        }
+
+        res.json({
+            fy,
+            months,
+            sections,
+            computed: { grossProfit, grossMargin, operatingExpenses, otherIncome, netProfit },
+            grandTotals: { grossProfit: gpTotal, netProfit: npTotal },
+        });
+    } catch (err) {
+        console.error('PL-monthly error:', err);
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// ── Endpoint: Monthly Balance Sheet ──
+app.get('/api/reports/balance-sheet-monthly', (req, res) => {
+    const ids = resolveIds(req);
+    if (!ids) return res.status(400).json({ error: 'No companies selected' });
+    const fy = req.query.fy;
+    if (!fy) return res.status(400).json({ error: 'fy parameter required (e.g. 2026-27)' });
+
+    try {
+        const months = getFYMonths(fy);
+        const lgMap = buildLedgerGroupMap(ids);
+
+        const BS_SECTIONS = [
+            { key: 'capital',        label: 'Capital Account',     parent: 'Capital Account',     side: 'liability' },
+            { key: 'reserves',       label: 'Reserves & Surplus',  parent: 'Reserves & Surplus',  side: 'liability' },
+            { key: 'currentLiab',    label: 'Current Liabilities', parent: 'Current Liabilities', side: 'liability' },
+            { key: 'securedLoans',   label: 'Secured Loans',       parent: 'Secured Loans',       side: 'liability' },
+            { key: 'unsecuredLoans', label: 'Unsecured Loans',     parent: 'Unsecured Loans',     side: 'liability' },
+            { key: 'fixedAssets',    label: 'Fixed Assets',        parent: 'Fixed Assets',        side: 'asset' },
+            { key: 'investments',    label: 'Investments',         parent: 'Investments',         side: 'asset' },
+            { key: 'currentAssets',  label: 'Current Assets',      parent: 'Current Assets',      side: 'asset' },
+            { key: 'cashInHand',     label: 'Cash-in-Hand',        parent: 'Cash-in-Hand',        side: 'asset' },
+            { key: 'bankAccounts',   label: 'Bank Accounts',       parent: 'Bank Accounts',       side: 'asset' },
+            { key: 'sundryDebtors',  label: 'Sundry Debtors',      parent: 'Sundry Debtors',      side: 'asset' },
+            { key: 'sundryCreditors',label: 'Sundry Creditors',    parent: 'Sundry Creditors',    side: 'liability' },
+            { key: 'stockInHand',    label: 'Stock-in-Hand',       parent: 'Stock-in-Hand',       side: 'asset' },
+        ];
+
+        // Pre-resolve group trees (they don't change per month)
+        const groupTrees = {};
+        for (const sec of BS_SECTIONS) {
+            groupTrees[sec.key] = getGroupTree(ids, sec.parent);
+        }
+
+        const sections = [];
+        const totalAssets = {};
+        const totalLiabilities = {};
+        for (const m of months) { totalAssets[m] = 0; totalLiabilities[m] = 0; }
+
+        for (const sec of BS_SECTIONS) {
+            const groups = groupTrees[sec.key];
+            if (!groups.length) continue;
+
+            const values = {};
+            let hasAnyValue = false;
+
+            for (const m of months) {
+                const { to } = getMonthRange(m);
+                const closing = computeBSClosing(ids, to, groups, null, lgMap);
+                const amount = sec.side === 'asset' ? -closing : closing;
+                values[m] = amount;
+                if (Math.abs(amount) >= 0.01) hasAnyValue = true;
+                if (sec.side === 'asset') totalAssets[m] += amount;
+                else totalLiabilities[m] += amount;
+            }
+
+            if (hasAnyValue) {
+                sections.push({ key: sec.key, label: sec.label, side: sec.side, values });
+            }
+        }
+
+        // Add P&L A/c (retained earnings) to liabilities for each month
+        const fyStart = `${parseInt(fy.split('-')[0])}-04-01`;
+        const pnlValues = {};
+        let hasPnl = false;
+        for (const m of months) {
+            const { to } = getMonthRange(m);
+            const kpi = computeKPIData(ids, fyStart, to);
+            const np = kpi.netProfit || 0;
+            pnlValues[m] = np;
+            totalLiabilities[m] += np;
+            if (Math.abs(np) >= 0.01) hasPnl = true;
+        }
+        if (hasPnl) {
+            sections.push({ key: 'pnl', label: 'Profit & Loss A/c', side: 'liability', values: pnlValues });
+        }
+
+        res.json({ fy, months, sections, totalAssets, totalLiabilities });
+    } catch (err) {
+        console.error('BS-monthly error:', err);
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// ── Endpoint: Monthly Cash Flow ──
+app.get('/api/reports/cash-flow-monthly', (req, res) => {
+    const ids = resolveIds(req);
+    if (!ids) return res.status(400).json({ error: 'No companies selected' });
+    const fy = req.query.fy;
+    if (!fy) return res.status(400).json({ error: 'fy parameter required (e.g. 2026-27)' });
+
+    try {
+        const months = getFYMonths(fy);
+        const lgMap = buildLedgerGroupMap(ids);
+
+        // Pre-resolve group trees
+        const cashGroups   = getGroupTree(ids, 'Cash-in-Hand');
+        const bankGroups   = getGroupTree(ids, 'Bank Accounts');
+        const allCashGroups = [...cashGroups, ...bankGroups];
+        const sdGroups     = getGroupTree(ids, 'Sundry Debtors');
+        const scGroups     = getGroupTree(ids, 'Sundry Creditors');
+        const stockGroups  = getGroupTree(ids, 'Stock-in-Hand');
+        const faGroups     = getGroupTree(ids, 'Fixed Assets');
+        const invGroups    = getGroupTree(ids, 'Investments');
+        const slGroups     = getGroupTree(ids, 'Secured Loans');
+        const ulGroups     = getGroupTree(ids, 'Unsecured Loans');
+        const capGroups    = getGroupTree(ids, 'Capital Account');
+
+        // Define line items
+        const opLabels = [
+            'Net Profit',
+            'Add: Depreciation (non-cash)',
+            '(Inc)/Dec in Sundry Debtors',
+            'Inc/(Dec) in Sundry Creditors',
+            '(Inc)/Dec in Stock',
+        ];
+        const invLabels = [
+            '(Purchase)/Sale of Fixed Assets',
+            '(Purchase)/Sale of Investments',
+        ];
+        const finLabels = [
+            'Inc/(Dec) in Secured Loans',
+            'Inc/(Dec) in Unsecured Loans',
+            'Inc/(Dec) in Capital',
+        ];
+
+        // Initialize result structures
+        const operating = opLabels.map(label => ({ label, values: {}, total: 0 }));
+        const investing = invLabels.map(label => ({ label, values: {}, total: 0 }));
+        const financing = finLabels.map(label => ({ label, values: {}, total: 0 }));
+        const operatingTotals = {}, investingTotals = {}, financingTotals = {};
+        const netChange = {}, openingCash = {}, closingCash = {};
+
+        for (const m of months) {
+            const { from, to } = getMonthRange(m);
+            const kpi = computeKPIData(ids, from, to);
+
+            // Opening date = day before month start
+            const fromDate = new Date(from + 'T00:00:00');
+            fromDate.setDate(fromDate.getDate() - 1);
+            const openingDate = fromDate.toISOString().split('T')[0];
+
+            // Operating
+            const opNetProfit = kpi.netProfit || 0;
+            const depreciation = 0; // placeholder
+
+            const closingDebtors  = -(computeBSClosing(ids, to, sdGroups, null, lgMap));
+            const openingDebtors  = -(computeBSClosing(ids, openingDate, sdGroups, null, lgMap));
+            const closingCreditors = computeBSClosing(ids, to, scGroups, null, lgMap);
+            const openingCreditors = computeBSClosing(ids, openingDate, scGroups, null, lgMap);
+            const closingStockBal  = -(computeBSClosing(ids, to, stockGroups, null, lgMap));
+            const openingStockBal  = -(computeBSClosing(ids, openingDate, stockGroups, null, lgMap));
+
+            const opAmounts = [
+                opNetProfit,
+                depreciation,
+                openingDebtors - closingDebtors,
+                closingCreditors - openingCreditors,
+                openingStockBal - closingStockBal,
+            ];
+
+            let opTotal = 0;
+            opAmounts.forEach((amt, i) => {
+                operating[i].values[m] = amt;
+                operating[i].total += amt;
+                opTotal += amt;
+            });
+            operatingTotals[m] = opTotal;
+
+            // Investing
+            const closingFA  = -(computeBSClosing(ids, to, faGroups, null, lgMap));
+            const openingFA  = -(computeBSClosing(ids, openingDate, faGroups, null, lgMap));
+            const closingInv = -(computeBSClosing(ids, to, invGroups, null, lgMap));
+            const openingInv = -(computeBSClosing(ids, openingDate, invGroups, null, lgMap));
+
+            const invAmounts = [
+                openingFA - closingFA,
+                openingInv - closingInv,
+            ];
+
+            let invTotal = 0;
+            invAmounts.forEach((amt, i) => {
+                investing[i].values[m] = amt;
+                investing[i].total += amt;
+                invTotal += amt;
+            });
+            investingTotals[m] = invTotal;
+
+            // Financing
+            const closingSL  = computeBSClosing(ids, to, slGroups, null, lgMap);
+            const openingSL  = computeBSClosing(ids, openingDate, slGroups, null, lgMap);
+            const closingUL  = computeBSClosing(ids, to, ulGroups, null, lgMap);
+            const openingUL  = computeBSClosing(ids, openingDate, ulGroups, null, lgMap);
+            const closingCap = computeBSClosing(ids, to, capGroups, null, lgMap);
+            const openingCap = computeBSClosing(ids, openingDate, capGroups, null, lgMap);
+
+            const finAmounts = [
+                closingSL - openingSL,
+                closingUL - openingUL,
+                closingCap - openingCap,
+            ];
+
+            let finTotal = 0;
+            finAmounts.forEach((amt, i) => {
+                financing[i].values[m] = amt;
+                financing[i].total += amt;
+                finTotal += amt;
+            });
+            financingTotals[m] = finTotal;
+
+            // Net change & cash balances
+            netChange[m] = opTotal + invTotal + finTotal;
+
+            const openingCashRaw = computeBSClosing(ids, openingDate, allCashGroups, null, lgMap);
+            openingCash[m] = -openingCashRaw;
+            closingCash[m] = kpi.cashBankBalance;
+        }
+
+        res.json({
+            fy,
+            months,
+            operating,
+            operatingTotals,
+            investing,
+            investingTotals,
+            financing,
+            financingTotals,
+            netChange,
+            openingCash,
+            closingCash,
+        });
+    } catch (err) {
+        console.error('CF-monthly error:', err);
+        res.status(500).json({ error: err.message });
+    }
+});
+
 // ===== BUDGET ENDPOINTS =====
 
 const BUDGET_LINES = [

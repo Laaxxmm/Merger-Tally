@@ -605,20 +605,79 @@
         }
 
         /* ══════════════════════════════════════════
-           TABLE VIEW TABS
+           TABLE VIEW v2 — Professional Financial Reports
            ══════════════════════════════════════════ */
-        .tv-tab {
-            transition: all 0.15s;
+        .tv-top-tabs { display: flex; gap: 0; border-bottom: 2px solid var(--border-main); }
+        .tv-top-tab {
+            padding: 10px 18px; font-size: 0.8rem; font-weight: 600;
+            color: var(--text-tertiary); border-bottom: 2px solid transparent;
+            background: transparent; cursor: pointer; transition: all 0.15s;
+            display: flex; align-items: center; gap: 6px; margin-bottom: -2px;
         }
-        .tv-tab-active {
-            background: var(--accent) !important;
-            color: #fff !important;
+        .tv-top-tab:hover { color: var(--text-primary); background: var(--bg-surface-alt); }
+        .tv-top-tab.active { color: var(--accent); border-bottom-color: var(--accent); }
+        .tv-top-tab svg { width: 16px; height: 16px; stroke: currentColor; stroke-width: 1.5; fill: none; }
+
+        .tv-controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+        .tv-fy-nav { display: flex; align-items: center; gap: 6px; font-size: 0.85rem; font-weight: 600; color: var(--text-primary); }
+        .tv-fy-nav button {
+            width: 28px; height: 28px; border-radius: 6px; border: 1px solid var(--border-main);
+            background: var(--bg-input); color: var(--text-secondary); cursor: pointer;
+            display: flex; align-items: center; justify-content: center; font-size: 14px;
         }
-        .tv-tab-inactive {
-            background: var(--bg-input) !important;
-            color: var(--text-secondary) !important;
-            border: 1px solid var(--border-main);
+        .tv-fy-nav button:hover { background: var(--accent-light); color: var(--accent); border-color: var(--accent); }
+        .tv-view-toggle { display: flex; border-radius: 8px; overflow: hidden; border: 1px solid var(--border-main); }
+        .tv-view-btn {
+            padding: 5px 14px; font-size: 0.75rem; font-weight: 600;
+            background: var(--bg-input); color: var(--text-secondary); cursor: pointer; border: none;
         }
+        .tv-view-btn.active { background: var(--accent); color: #fff; }
+        .tv-view-btn:hover:not(.active) { background: var(--bg-surface-alt); }
+
+        .tv-action-btn {
+            padding: 5px 14px; font-size: 0.75rem; font-weight: 600; border-radius: 8px;
+            border: 1px solid var(--border-main); background: var(--bg-input); color: var(--text-secondary);
+            cursor: pointer; display: flex; align-items: center; gap: 4px;
+        }
+        .tv-action-btn:hover { background: var(--accent-light); color: var(--accent); border-color: var(--accent); }
+
+        /* Professional report table */
+        .tv-report-table { width: 100%; border-collapse: collapse; font-size: 0.78rem; }
+        .tv-report-table th {
+            background: var(--table-header-bg); color: var(--table-header-text);
+            padding: 8px 12px; text-align: right; font-size: 0.72rem; font-weight: 700;
+            position: sticky; top: 0; z-index: 2; white-space: nowrap;
+        }
+        .tv-report-table th:first-child { text-align: left; min-width: 200px; position: sticky; left: 0; z-index: 3; }
+        .tv-report-table td { padding: 6px 12px; border-bottom: 1px solid var(--border-light); text-align: right; white-space: nowrap; }
+        .tv-report-table td:first-child {
+            text-align: left; position: sticky; left: 0; z-index: 1; background: var(--bg-surface);
+            border-right: 1px solid var(--border-main);
+        }
+        .tv-section-header td {
+            font-weight: 700; background: var(--bg-surface-alt) !important; border-bottom: 2px solid var(--border-main);
+            color: var(--text-primary); padding: 10px 12px; font-size: 0.8rem;
+        }
+        .tv-section-header td:first-child { background: var(--bg-surface-alt) !important; }
+        .tv-section-total td {
+            font-weight: 700; border-top: 1px solid var(--border-main);
+            background: var(--bg-surface-alt) !important; color: var(--text-primary);
+        }
+        .tv-section-total td:first-child { background: var(--bg-surface-alt) !important; }
+        .tv-computed-row td {
+            font-weight: 700; border-top: 2px solid var(--accent);
+            background: var(--accent-light) !important; color: var(--accent);
+        }
+        .tv-computed-row td:first-child { background: var(--accent-light) !important; }
+        .tv-item-row:hover td { background: var(--table-row-hover); }
+        .tv-item-row td:first-child { padding-left: 24px; }
+
+        .tv-chart-container { position: relative; height: 260px; margin-bottom: 16px; }
+
+        /* Legacy pill tabs (kept for geographic view toggle) */
+        .tv-tab { transition: all 0.15s; }
+        .tv-tab-active { background: var(--accent) !important; color: #fff !important; }
+        .tv-tab-inactive { background: var(--bg-input) !important; color: var(--text-secondary) !important; border: 1px solid var(--border-main); }
         .tv-tab-inactive:hover { background: var(--accent-light) !important; color: var(--accent) !important; }
 
         /* ══════════════════════════════════════════
@@ -1253,24 +1312,64 @@
         </div><!-- /mainContent -->
         </div><!-- /panelOverview -->
 
-        <!-- ====== PANEL 2: TABLE VIEW ====== -->
+        <!-- ====== PANEL 2: TABLE VIEW (Professional v2) ====== -->
         <div id="panelTableView" class="hidden min-w-0">
-            <!-- Sub-tabs -->
-            <div class="flex gap-1 mb-4">
-                <button onclick="switchTableTab('pl')" id="tvTab_pl" class="tv-tab tv-tab-active px-4 py-2 rounded-lg text-sm font-medium">P&L</button>
-                <button onclick="switchTableTab('bs')" id="tvTab_bs" class="tv-tab tv-tab-inactive px-4 py-2 rounded-lg text-sm font-medium">Balance Sheet</button>
-                <button onclick="switchTableTab('cf')" id="tvTab_cf" class="tv-tab tv-tab-inactive px-4 py-2 rounded-lg text-sm font-medium">Cash Flow</button>
+
+            <!-- Top tab navigation -->
+            <div class="card rounded-xl mb-4" style="padding: 0; overflow: hidden;">
+                <div class="flex items-center justify-between flex-wrap" style="padding: 0 12px;">
+                    <div class="tv-top-tabs">
+                        <button class="tv-top-tab active" data-tv-tab="pl" onclick="TV.switchTab('pl')">
+                            <svg viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M7 16l4-8 4 4 4-8"/></svg>
+                            <span>Profit & Loss</span>
+                        </button>
+                        <button class="tv-top-tab" data-tv-tab="bs" onclick="TV.switchTab('bs')">
+                            <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+                            <span>Balance Sheet</span>
+                        </button>
+                        <button class="tv-top-tab" data-tv-tab="cf" onclick="TV.switchTab('cf')">
+                            <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18"/></svg>
+                            <span>Cash Flow</span>
+                        </button>
+                    </div>
+                    <div class="tv-controls" style="padding: 8px 0;">
+                        <div class="tv-view-toggle">
+                            <button class="tv-view-btn" data-view="yearly" onclick="TV.setView('yearly')">Yearly</button>
+                            <button class="tv-view-btn active" data-view="monthly" onclick="TV.setView('monthly')">Monthly</button>
+                        </div>
+                        <div class="tv-fy-nav">
+                            <button onclick="TV.prevFY()" title="Previous FY">&#8249;</button>
+                            <span>&#128197; <span id="tvFYLabel">2025-26</span></span>
+                            <button onclick="TV.nextFY()" title="Next FY">&#8250;</button>
+                        </div>
+                        <button class="tv-action-btn" onclick="TV.printReport()">&#128424; Print</button>
+                        <button class="tv-action-btn" onclick="TV.exportCSV()">&#128196; CSV</button>
+                        <button class="tv-action-btn tv-tab tv-tab-inactive" onclick="TV.toggleGeoView()" id="tvGeoToggle" title="Switch to Geographic P&L (original view)" style="font-size:0.7rem;">&#127758; Geographic</button>
+                    </div>
+                </div>
             </div>
-            <!-- Tab content -->
-            <div id="tvContent_pl" class="card rounded-xl p-4 overflow-x-auto">
-                <p class="text-sm text-center py-12" style="color: var(--text-tertiary);">Select a company or group to view the Profit & Loss statement.</p>
+
+            <!-- Controls bar (sub-row) -->
+            <div id="tvSubControls" class="hidden card rounded-xl px-4 py-2 mb-4 flex items-center justify-between gap-3 flex-wrap">
             </div>
-            <div id="tvContent_bs" class="hidden card rounded-xl p-4 overflow-x-auto">
-                <p class="text-sm text-center py-12" style="color: var(--text-tertiary);">Balance Sheet — coming soon.</p>
+
+            <!-- Chart area -->
+            <div id="tvChartCard" class="card rounded-xl p-4 mb-4">
+                <div class="tv-chart-container">
+                    <canvas id="tvChart"></canvas>
+                </div>
             </div>
-            <div id="tvContent_cf" class="hidden card rounded-xl p-4 overflow-x-auto">
-                <p class="text-sm text-center py-12" style="color: var(--text-tertiary);">Cash Flow — coming soon.</p>
+
+            <!-- Table content area -->
+            <div id="tvTableCard" class="card rounded-xl p-0 overflow-x-auto" style="max-height: 70vh; overflow-y: auto;">
+                <div id="tvContent_pl">
+                    <p class="text-sm text-center py-12" style="color: var(--text-tertiary);">Select a company or group to view financial reports.</p>
+                </div>
+                <div id="tvContent_bs" class="hidden"></div>
+                <div id="tvContent_cf" class="hidden"></div>
+                <div id="tvContent_geo" class="hidden"></div>
             </div>
+
         </div><!-- /panelTableView -->
 
 
@@ -8774,51 +8873,541 @@
             switchPanel(_activePanel);
         }
 
-        // ── Table View sub-tabs ──
-        function switchTableTab(tab) {
-            ['pl', 'bs', 'cf'].forEach(t => {
-                document.getElementById(`tvContent_${t}`).classList.toggle('hidden', t !== tab);
-                const btn = document.getElementById(`tvTab_${t}`);
-                if (t === tab) {
+        // ══════════════════════════════════════════════════════════════
+        // TABLE VIEW v2 — Professional Financial Reports Module
+        // ══════════════════════════════════════════════════════════════
+        const TV = {
+            activeTab: 'pl',
+            viewMode: 'monthly',  // 'monthly' | 'yearly'
+            geoMode: false,       // geographic P&L view
+            fy: null,             // e.g. "2025-26"
+            chartInstance: null,
+            _plData: null,
+            _bsData: null,
+            _cfData: null,
+
+            // ── Helpers ──
+            getFYFromDate(dateStr) {
+                const d = new Date(dateStr + 'T00:00:00');
+                const m = d.getMonth(); // 0-based
+                const y = m >= 3 ? d.getFullYear() : d.getFullYear() - 1;
+                return `${y}-${String(y + 1).slice(-2)}`;
+            },
+            getFYMonths(fy) {
+                const y = parseInt(fy.split('-')[0]);
+                const months = [];
+                for (let i = 0; i < 12; i++) {
+                    const m = ((3 + i) % 12) + 1;
+                    const yr = m >= 4 ? y : y + 1;
+                    months.push(`${yr}-${String(m).padStart(2, '0')}`);
+                }
+                return months;
+            },
+            monthShort(m) {
+                const [y, mo] = m.split('-');
+                const names = ['','Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+                return `${names[parseInt(mo)]} '${y.slice(-2)}`;
+            },
+            thBg() { return `background: var(--table-header-bg); color: var(--table-header-text);`; },
+            rowBg(i) { return i % 2 === 0 ? `background: var(--bg-surface);` : `background: var(--bg-surface-alt);`; },
+
+            // ── Init ──
+            init() {
+                if (!hasActiveSelection()) return;
+                const toDate = document.getElementById('toDate')?.value || '2025-03-31';
+                if (!TV.fy) TV.fy = TV.getFYFromDate(toDate);
+                document.getElementById('tvFYLabel').textContent = TV.fy;
+                TV.loadActiveTab();
+            },
+
+            // ── Tab switching ──
+            switchTab(tab) {
+                TV.activeTab = tab;
+                TV.geoMode = false;
+                document.getElementById('tvGeoToggle').classList.remove('tv-tab-active');
+                document.getElementById('tvGeoToggle').classList.add('tv-tab-inactive');
+                document.querySelectorAll('.tv-top-tab').forEach(b => {
+                    b.classList.toggle('active', b.dataset.tvTab === tab);
+                });
+                ['pl', 'bs', 'cf', 'geo'].forEach(t => {
+                    const el = document.getElementById(`tvContent_${t}`);
+                    if (el) el.classList.toggle('hidden', t !== tab);
+                });
+                TV.loadActiveTab();
+            },
+
+            // ── View mode toggle ──
+            setView(mode) {
+                TV.viewMode = mode;
+                document.querySelectorAll('.tv-view-btn').forEach(b => {
+                    b.classList.toggle('active', b.dataset.view === mode);
+                });
+                TV.renderActiveTab();
+            },
+
+            // ── FY navigation ──
+            prevFY() {
+                const y = parseInt(TV.fy.split('-')[0]) - 1;
+                TV.fy = `${y}-${String(y + 1).slice(-2)}`;
+                document.getElementById('tvFYLabel').textContent = TV.fy;
+                TV._plData = null; TV._bsData = null; TV._cfData = null;
+                TV.loadActiveTab();
+            },
+            nextFY() {
+                const y = parseInt(TV.fy.split('-')[0]) + 1;
+                TV.fy = `${y}-${String(y + 1).slice(-2)}`;
+                document.getElementById('tvFYLabel').textContent = TV.fy;
+                TV._plData = null; TV._bsData = null; TV._cfData = null;
+                TV.loadActiveTab();
+            },
+
+            // ── Geographic view toggle ──
+            toggleGeoView() {
+                TV.geoMode = !TV.geoMode;
+                const btn = document.getElementById('tvGeoToggle');
+                if (TV.geoMode) {
                     btn.classList.add('tv-tab-active');
                     btn.classList.remove('tv-tab-inactive');
+                    ['pl', 'bs', 'cf'].forEach(t => document.getElementById(`tvContent_${t}`).classList.add('hidden'));
+                    document.getElementById('tvContent_geo').classList.remove('hidden');
+                    document.querySelectorAll('.tv-top-tab').forEach(b => b.classList.remove('active'));
+                    TV.loadGeoView();
                 } else {
                     btn.classList.remove('tv-tab-active');
                     btn.classList.add('tv-tab-inactive');
+                    document.getElementById('tvContent_geo').classList.add('hidden');
+                    TV.switchTab(TV.activeTab);
                 }
-            });
-        }
+            },
 
+            // ── Load data ──
+            async loadActiveTab() {
+                if (!hasActiveSelection()) return;
+                if (TV.geoMode) return TV.loadGeoView();
+                const tab = TV.activeTab;
+                const geoQ = getGeoFilterParams();
+                const container = document.getElementById(`tvContent_${tab}`);
+                container.innerHTML = '<p class="text-sm text-center py-12" style="color: var(--text-tertiary);">Loading...</p>';
+
+                try {
+                    if (tab === 'pl') {
+                        if (!TV._plData) TV._plData = await api(`/reports/profit-loss-monthly?${geoQ}&fy=${TV.fy}`);
+                        TV.renderPL();
+                    } else if (tab === 'bs') {
+                        if (!TV._bsData) TV._bsData = await api(`/reports/balance-sheet-monthly?${geoQ}&fy=${TV.fy}`);
+                        TV.renderBS();
+                    } else if (tab === 'cf') {
+                        if (!TV._cfData) TV._cfData = await api(`/reports/cash-flow-monthly?${geoQ}&fy=${TV.fy}`);
+                        TV.renderCF();
+                    }
+                } catch (e) {
+                    container.innerHTML = `<p class="text-sm text-center py-12 text-red-400">Error loading data: ${e.message}</p>`;
+                }
+            },
+
+            renderActiveTab() {
+                if (TV.geoMode) return;
+                if (TV.activeTab === 'pl' && TV._plData) TV.renderPL();
+                else if (TV.activeTab === 'bs' && TV._bsData) TV.renderBS();
+                else if (TV.activeTab === 'cf' && TV._cfData) TV.renderCF();
+            },
+
+            // ── Geographic (legacy) view ──
+            async loadGeoView() {
+                const from = document.getElementById('fromDate').value;
+                const to = document.getElementById('toDate').value;
+                const geoQ = getGeoFilterParams();
+                const container = document.getElementById('tvContent_geo');
+                container.innerHTML = '<p class="text-sm text-center py-8" style="color: var(--text-tertiary);">Loading Geographic P&L...</p>';
+                document.getElementById('tvChartCard').classList.add('hidden');
+                try {
+                    const data = await api(`/reports/profit-loss?${geoQ}&fromDate=${from}&toDate=${to}`);
+                    if (data && !data.error) renderPLTable(data, container);
+                    else container.innerHTML = '<p class="text-sm text-red-400 text-center py-8">No data.</p>';
+                } catch { container.innerHTML = '<p class="text-sm text-red-400 text-center py-8">Error.</p>'; }
+            },
+
+            // ══════════════════════════════════════
+            //  P&L RENDERING
+            // ══════════════════════════════════════
+            renderPL() {
+                const data = TV._plData;
+                if (!data || !data.sections) return;
+                const container = document.getElementById('tvContent_pl');
+                const months = data.months;
+                const isYearly = TV.viewMode === 'yearly';
+                const cols = isYearly ? ['Total'] : months.map(m => TV.monthShort(m));
+
+                // Chart
+                TV.renderPLChart(data, months);
+
+                // Table
+                let html = '<table class="tv-report-table">';
+                html += `<thead><tr>`;
+                html += `<th style="min-width: 220px;">Particulars</th>`;
+                cols.forEach(c => html += `<th style="min-width: 90px;">${c}</th>`);
+                if (!isYearly) html += `<th style="min-width: 100px; background: var(--accent-light); color: var(--accent);">Total</th>`;
+                html += `</tr></thead><tbody>`;
+
+                // Section rows
+                data.sections.forEach(sec => {
+                    // Section header
+                    html += `<tr class="tv-section-header"><td>${sec.label}</td>`;
+                    if (isYearly) {
+                        html += `<td>${formatINRTable(sec.grandTotal)}</td>`;
+                    } else {
+                        months.forEach(m => html += `<td>${formatINRTable(sec.totals[m] || 0)}</td>`);
+                        html += `<td style="background: var(--accent-light); color: var(--accent); font-weight: 700;">${formatINRTable(sec.grandTotal)}</td>`;
+                    }
+                    html += `</tr>`;
+                });
+
+                // Computed: Gross Profit
+                html += TV._computedRow('GROSS PROFIT', data.computed.grossProfit, data.grandTotals.grossProfit, months, isYearly);
+
+                // Gross Margin %
+                html += `<tr class="tv-item-row"><td style="padding-left: 12px; font-style: italic; color: var(--text-tertiary);">Gross Margin %</td>`;
+                if (isYearly) {
+                    const rev = data.sections.find(s => s.key === 'revenue')?.grandTotal || 0;
+                    const di = data.sections.find(s => s.key === 'directIncome')?.grandTotal || 0;
+                    const gm = (rev + di) ? ((data.grandTotals.grossProfit / (rev + di)) * 100).toFixed(1) + '%' : '-';
+                    html += `<td>${gm}</td>`;
+                } else {
+                    months.forEach(m => {
+                        const gm = data.computed.grossMargin?.[m];
+                        html += `<td>${gm != null ? gm.toFixed(1) + '%' : '-'}</td>`;
+                    });
+                    const rev = data.sections.find(s => s.key === 'revenue')?.grandTotal || 0;
+                    const di = data.sections.find(s => s.key === 'directIncome')?.grandTotal || 0;
+                    const gm = (rev + di) ? ((data.grandTotals.grossProfit / (rev + di)) * 100).toFixed(1) + '%' : '-';
+                    html += `<td style="background: var(--accent-light); color: var(--accent); font-weight: 700;">${gm}</td>`;
+                }
+                html += `</tr>`;
+
+                // NET PROFIT
+                html += TV._computedRow('NET PROFIT', data.computed.netProfit, data.grandTotals.netProfit, months, isYearly);
+
+                html += '</tbody></table>';
+                container.innerHTML = html;
+            },
+
+            renderPLChart(data, months) {
+                const chartCard = document.getElementById('tvChartCard');
+                chartCard.classList.remove('hidden');
+                if (TV.chartInstance) { TV.chartInstance.destroy(); TV.chartInstance = null; }
+                const canvas = document.getElementById('tvChart');
+                const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#6366f1';
+
+                const revData = months.map(m => (data.sections.find(s => s.key === 'revenue')?.totals[m] || 0) + (data.sections.find(s => s.key === 'directIncome')?.totals[m] || 0));
+                const npData = months.map(m => data.computed.netProfit[m] || 0);
+                const labels = months.map(m => TV.monthShort(m));
+
+                TV.chartInstance = new Chart(canvas, {
+                    type: 'bar',
+                    data: {
+                        labels,
+                        datasets: [
+                            { label: 'Revenue', data: revData, backgroundColor: accent + '40', borderColor: accent, borderWidth: 1, borderRadius: 4, order: 2 },
+                            { label: 'Net Profit', data: npData, type: 'line', borderColor: '#10b981', backgroundColor: 'transparent', tension: 0.3, pointRadius: 4, pointBackgroundColor: '#10b981', borderWidth: 2, order: 1 },
+                        ]
+                    },
+                    options: {
+                        responsive: true, maintainAspectRatio: false,
+                        plugins: {
+                            legend: { position: 'bottom', labels: { usePointStyle: true, padding: 16, font: { size: 11 } } },
+                            datalabels: { display: false },
+                            title: { display: true, text: TV.activeTab === 'pl' ? 'Profit & Loss' : TV.activeTab === 'bs' ? 'Balance Sheet' : 'Cash Flow', align: 'start', font: { size: 13, weight: 600 }, color: '#64748b', padding: { bottom: 12 } },
+                        },
+                        scales: {
+                            y: { beginAtZero: true, ticks: { callback: v => v >= 100000 ? (v / 100000).toFixed(1) + 'L' : v >= 1000 ? (v / 1000).toFixed(0) + 'K' : v, font: { size: 10 } }, grid: { color: 'rgba(0,0,0,0.05)' } },
+                            x: { ticks: { font: { size: 10 } }, grid: { display: false } }
+                        }
+                    }
+                });
+            },
+
+            // ══════════════════════════════════════
+            //  BALANCE SHEET RENDERING
+            // ══════════════════════════════════════
+            renderBS() {
+                const data = TV._bsData;
+                if (!data || !data.sections) return;
+                const container = document.getElementById('tvContent_bs');
+                const months = data.months;
+                const isYearly = TV.viewMode === 'yearly';
+                const cols = isYearly ? ['Total'] : months.map(m => TV.monthShort(m));
+
+                // Chart
+                TV.renderBSChart(data, months);
+
+                let html = '<table class="tv-report-table">';
+                html += `<thead><tr><th style="min-width: 220px;">Balance Sheet</th>`;
+                cols.forEach(c => html += `<th style="min-width: 90px;">${c}</th>`);
+                html += `</tr></thead><tbody>`;
+
+                // Group sections by side
+                const assetSections = data.sections.filter(s => s.side === 'asset');
+                const liabSections = data.sections.filter(s => s.side === 'liability');
+
+                // Assets
+                html += `<tr class="tv-section-header"><td colspan="${cols.length + 1}">Assets</td></tr>`;
+                assetSections.forEach((sec, i) => {
+                    html += `<tr class="tv-item-row" style="${TV.rowBg(i)}">`;
+                    html += `<td>${sec.label}</td>`;
+                    if (isYearly) {
+                        const lastMonth = months[months.length - 1];
+                        html += `<td>${formatINRTable(sec.values[lastMonth] || 0)}</td>`;
+                    } else {
+                        months.forEach(m => html += `<td>${formatINRTable(sec.values[m] || 0)}</td>`);
+                    }
+                    html += `</tr>`;
+                });
+                // Total Assets
+                html += `<tr class="tv-section-total"><td>Total Assets</td>`;
+                if (isYearly) {
+                    const lastMonth = months[months.length - 1];
+                    html += `<td>${formatINRTable(data.totalAssets[lastMonth] || 0)}</td>`;
+                } else {
+                    months.forEach(m => html += `<td>${formatINRTable(data.totalAssets[m] || 0)}</td>`);
+                }
+                html += `</tr>`;
+
+                // Liabilities & Equity
+                html += `<tr class="tv-section-header"><td colspan="${cols.length + 1}">Liabilities & Equity</td></tr>`;
+                liabSections.forEach((sec, i) => {
+                    html += `<tr class="tv-item-row" style="${TV.rowBg(i)}">`;
+                    html += `<td>${sec.label}</td>`;
+                    if (isYearly) {
+                        const lastMonth = months[months.length - 1];
+                        html += `<td>${formatINRTable(sec.values[lastMonth] || 0)}</td>`;
+                    } else {
+                        months.forEach(m => html += `<td>${formatINRTable(sec.values[m] || 0)}</td>`);
+                    }
+                    html += `</tr>`;
+                });
+                // Total Liabilities
+                html += `<tr class="tv-section-total"><td>Total Liabilities</td>`;
+                if (isYearly) {
+                    const lastMonth = months[months.length - 1];
+                    html += `<td>${formatINRTable(data.totalLiabilities[lastMonth] || 0)}</td>`;
+                } else {
+                    months.forEach(m => html += `<td>${formatINRTable(data.totalLiabilities[m] || 0)}</td>`);
+                }
+                html += `</tr>`;
+
+                html += '</tbody></table>';
+                container.innerHTML = html;
+            },
+
+            renderBSChart(data, months) {
+                const chartCard = document.getElementById('tvChartCard');
+                chartCard.classList.remove('hidden');
+                if (TV.chartInstance) { TV.chartInstance.destroy(); TV.chartInstance = null; }
+                const canvas = document.getElementById('tvChart');
+
+                const assetData = months.map(m => data.totalAssets[m] || 0);
+                const liabData = months.map(m => data.totalLiabilities[m] || 0);
+
+                TV.chartInstance = new Chart(canvas, {
+                    type: 'bar',
+                    data: {
+                        labels: months.map(m => TV.monthShort(m)),
+                        datasets: [
+                            { label: 'Total Assets', data: assetData, backgroundColor: '#6366f140', borderColor: '#6366f1', borderWidth: 1, borderRadius: 4 },
+                            { label: 'Total Liabilities', data: liabData, backgroundColor: '#f4364540', borderColor: '#f43645', borderWidth: 1, borderRadius: 4 },
+                        ]
+                    },
+                    options: {
+                        responsive: true, maintainAspectRatio: false,
+                        plugins: {
+                            legend: { position: 'bottom', labels: { usePointStyle: true, padding: 16, font: { size: 11 } } },
+                            datalabels: { display: false },
+                            title: { display: true, text: 'Balance Sheet', align: 'start', font: { size: 13, weight: 600 }, color: '#64748b', padding: { bottom: 12 } },
+                        },
+                        scales: {
+                            y: { beginAtZero: true, ticks: { callback: v => v >= 100000 ? (v / 100000).toFixed(1) + 'L' : v >= 1000 ? (v / 1000).toFixed(0) + 'K' : v, font: { size: 10 } }, grid: { color: 'rgba(0,0,0,0.05)' } },
+                            x: { ticks: { font: { size: 10 } }, grid: { display: false } }
+                        }
+                    }
+                });
+            },
+
+            // ══════════════════════════════════════
+            //  CASH FLOW RENDERING
+            // ══════════════════════════════════════
+            renderCF() {
+                const data = TV._cfData;
+                if (!data || !data.operating) return;
+                const container = document.getElementById('tvContent_cf');
+                const months = data.months;
+                const isYearly = TV.viewMode === 'yearly';
+                const cols = isYearly ? ['Total'] : months.map(m => TV.monthShort(m));
+
+                // Chart
+                TV.renderCFChart(data, months);
+
+                let html = '<table class="tv-report-table">';
+                html += `<thead><tr><th style="min-width: 220px;">Cash Flow</th>`;
+                cols.forEach(c => html += `<th style="min-width: 90px;">${c}</th>`);
+                if (!isYearly) html += `<th style="min-width: 100px; background: var(--accent-light); color: var(--accent);">Total</th>`;
+                html += `</tr></thead><tbody>`;
+
+                // Operating
+                html += `<tr class="tv-section-header"><td colspan="${cols.length + (isYearly ? 1 : 2)}">Cash from Operations</td></tr>`;
+                data.operating.forEach((item, i) => {
+                    html += `<tr class="tv-item-row" style="${TV.rowBg(i)}"><td>${item.label}</td>`;
+                    if (isYearly) {
+                        html += `<td>${formatINRTable(item.total)}</td>`;
+                    } else {
+                        months.forEach(m => { const v = item.values[m] || 0; html += `<td style="${v < 0 ? 'color:var(--accent-red);' : ''}">${formatINRTable(v)}</td>`; });
+                        html += `<td style="background: var(--accent-light); font-weight: 600;">${formatINRTable(item.total)}</td>`;
+                    }
+                    html += `</tr>`;
+                });
+                html += TV._sectionTotalRow('Net Cash from Operations', data.operatingTotals, months, isYearly);
+
+                // Investing
+                html += `<tr class="tv-section-header"><td colspan="${cols.length + (isYearly ? 1 : 2)}">Cash from Investing</td></tr>`;
+                data.investing.forEach((item, i) => {
+                    html += `<tr class="tv-item-row" style="${TV.rowBg(i)}"><td>${item.label}</td>`;
+                    if (isYearly) {
+                        html += `<td>${formatINRTable(item.total)}</td>`;
+                    } else {
+                        months.forEach(m => { const v = item.values[m] || 0; html += `<td style="${v < 0 ? 'color:var(--accent-red);' : ''}">${formatINRTable(v)}</td>`; });
+                        html += `<td style="background: var(--accent-light); font-weight: 600;">${formatINRTable(item.total)}</td>`;
+                    }
+                    html += `</tr>`;
+                });
+                html += TV._sectionTotalRow('Net Cash from Investing', data.investingTotals, months, isYearly);
+
+                // Financing
+                html += `<tr class="tv-section-header"><td colspan="${cols.length + (isYearly ? 1 : 2)}">Cash from Financing</td></tr>`;
+                data.financing.forEach((item, i) => {
+                    html += `<tr class="tv-item-row" style="${TV.rowBg(i)}"><td>${item.label}</td>`;
+                    if (isYearly) {
+                        html += `<td>${formatINRTable(item.total)}</td>`;
+                    } else {
+                        months.forEach(m => { const v = item.values[m] || 0; html += `<td style="${v < 0 ? 'color:var(--accent-red);' : ''}">${formatINRTable(v)}</td>`; });
+                        html += `<td style="background: var(--accent-light); font-weight: 600;">${formatINRTable(item.total)}</td>`;
+                    }
+                    html += `</tr>`;
+                });
+                html += TV._sectionTotalRow('Net Cash from Financing', data.financingTotals, months, isYearly);
+
+                // Summary
+                html += TV._computedRow('Net Increase/(Decrease) in Cash', data.netChange, null, months, isYearly);
+                html += `<tr class="tv-item-row"><td>Opening Cash & Bank Balance</td>`;
+                if (isYearly) { html += `<td>${formatINRTable(data.openingCash[months[0]] || 0)}</td>`; }
+                else { months.forEach(m => html += `<td>${formatINRTable(data.openingCash[m] || 0)}</td>`); html += `<td></td>`; }
+                html += `</tr>`;
+                html += TV._computedRow('Closing Cash & Bank Balance', data.closingCash, null, months, isYearly);
+
+                html += '</tbody></table>';
+                container.innerHTML = html;
+            },
+
+            renderCFChart(data, months) {
+                const chartCard = document.getElementById('tvChartCard');
+                chartCard.classList.remove('hidden');
+                if (TV.chartInstance) { TV.chartInstance.destroy(); TV.chartInstance = null; }
+                const canvas = document.getElementById('tvChart');
+                const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#6366f1';
+
+                const cashData = months.map(m => data.closingCash[m] || 0);
+
+                TV.chartInstance = new Chart(canvas, {
+                    type: 'bar',
+                    data: {
+                        labels: months.map(m => TV.monthShort(m)),
+                        datasets: [
+                            { label: 'Cash Flow', data: cashData, backgroundColor: accent + '60', borderColor: accent, borderWidth: 1, borderRadius: 6 },
+                        ]
+                    },
+                    options: {
+                        responsive: true, maintainAspectRatio: false,
+                        plugins: {
+                            legend: { position: 'bottom', labels: { usePointStyle: true, padding: 16, font: { size: 11 } } },
+                            datalabels: { display: false },
+                            title: { display: true, text: 'Cash Flow', align: 'start', font: { size: 13, weight: 600 }, color: '#64748b', padding: { bottom: 12 } },
+                        },
+                        scales: {
+                            y: { beginAtZero: true, ticks: { callback: v => v >= 100000 ? (v / 100000).toFixed(1) + 'L' : v >= 1000 ? (v / 1000).toFixed(0) + 'K' : v, font: { size: 10 } }, grid: { color: 'rgba(0,0,0,0.05)' } },
+                            x: { ticks: { font: { size: 10 } }, grid: { display: false } }
+                        }
+                    }
+                });
+            },
+
+            // ── Helper: computed highlight row ──
+            _computedRow(label, valuesObj, grandTotal, months, isYearly) {
+                let html = `<tr class="tv-computed-row"><td>${label}</td>`;
+                if (isYearly) {
+                    if (grandTotal != null) {
+                        html += `<td>${formatINRTable(grandTotal)}</td>`;
+                    } else {
+                        const total = months.reduce((s, m) => s + (valuesObj[m] || 0), 0);
+                        html += `<td>${formatINRTable(total)}</td>`;
+                    }
+                } else {
+                    months.forEach(m => {
+                        const v = valuesObj[m] || 0;
+                        html += `<td style="${v < 0 ? 'color: var(--accent-red);' : ''}">${formatINRTable(v)}</td>`;
+                    });
+                    const total = grandTotal != null ? grandTotal : months.reduce((s, m) => s + (valuesObj[m] || 0), 0);
+                    html += `<td style="background: var(--accent-light); color: var(--accent); font-weight: 700;">${formatINRTable(total)}</td>`;
+                }
+                html += `</tr>`;
+                return html;
+            },
+
+            // ── Helper: section total row ──
+            _sectionTotalRow(label, totalsObj, months, isYearly) {
+                let html = `<tr class="tv-section-total"><td>${label}</td>`;
+                if (isYearly) {
+                    const total = months.reduce((s, m) => s + (totalsObj[m] || 0), 0);
+                    html += `<td>${formatINRTable(total)}</td>`;
+                } else {
+                    months.forEach(m => {
+                        const v = totalsObj[m] || 0;
+                        html += `<td style="${v < 0 ? 'color:var(--accent-red);' : ''}">${formatINRTable(v)}</td>`;
+                    });
+                    const total = months.reduce((s, m) => s + (totalsObj[m] || 0), 0);
+                    html += `<td style="background: var(--accent-light); font-weight: 700;">${formatINRTable(total)}</td>`;
+                }
+                html += `</tr>`;
+                return html;
+            },
+
+            // ── Print ──
+            printReport() { window.print(); },
+
+            // ── CSV Export ──
+            exportCSV() {
+                const table = document.querySelector('#tvTableCard table');
+                if (!table) return alert('No data to export');
+                let csv = '';
+                table.querySelectorAll('tr').forEach(row => {
+                    const cells = [];
+                    row.querySelectorAll('th, td').forEach(cell => {
+                        let text = cell.textContent.replace(/"/g, '""').trim();
+                        cells.push(`"${text}"`);
+                    });
+                    csv += cells.join(',') + '\n';
+                });
+                const blob = new Blob([csv], { type: 'text/csv' });
+                const a = document.createElement('a');
+                a.href = URL.createObjectURL(blob);
+                a.download = `TallyVision_${TV.activeTab.toUpperCase()}_${TV.fy}.csv`;
+                a.click();
+            },
+        };
+
+        // ── Legacy wrapper for backward compatibility ──
         async function loadTableViewData() {
-            if (!hasActiveSelection()) return;
-            const from = document.getElementById('fromDate').value;
-            const to   = document.getElementById('toDate').value;
-            const geoQ = getGeoFilterParams();
-
-            // Load P&L
-            const plC = document.getElementById('tvContent_pl');
-            plC.innerHTML = '<p class="text-sm text-slate-400 text-center py-8">Loading P&L...</p>';
-            api(`/reports/profit-loss?${geoQ}&fromDate=${from}&toDate=${to}`).then(data => {
-                if (data && !data.error) renderPLTable(data, plC);
-                else plC.innerHTML = '<p class="text-sm text-red-400 text-center py-8">Failed to load P&L data.</p>';
-            }).catch(() => { plC.innerHTML = '<p class="text-sm text-red-400 text-center py-8">Error loading data.</p>'; });
-
-            // Load Balance Sheet
-            const bsC = document.getElementById('tvContent_bs');
-            bsC.innerHTML = '<p class="text-sm text-slate-400 text-center py-8">Loading Balance Sheet...</p>';
-            api(`/reports/balance-sheet?${geoQ}&toDate=${to}`).then(data => {
-                if (data && !data.error) renderBSTable(data, bsC);
-                else bsC.innerHTML = '<p class="text-sm text-red-400 text-center py-8">Failed to load Balance Sheet.</p>';
-            }).catch(() => { bsC.innerHTML = '<p class="text-sm text-red-400 text-center py-8">Error loading data.</p>'; });
-
-            // Load Cash Flow
-            const cfC = document.getElementById('tvContent_cf');
-            cfC.innerHTML = '<p class="text-sm text-slate-400 text-center py-8">Loading Cash Flow...</p>';
-            api(`/reports/cash-flow?${geoQ}&fromDate=${from}&toDate=${to}`).then(data => {
-                if (data && !data.error) renderCFTable(data, cfC);
-                else cfC.innerHTML = '<p class="text-sm text-red-400 text-center py-8">Failed to load Cash Flow.</p>';
-            }).catch(() => { cfC.innerHTML = '<p class="text-sm text-red-400 text-center py-8">Error loading data.</p>'; });
+            TV._plData = null; TV._bsData = null; TV._cfData = null;
+            TV.init();
         }
+        function switchTableTab(tab) { TV.switchTab(tab); }
 
         function renderPLTable(data, container) {
             if (!data.lines || !data.lines.length || !data.columns || !data.columns.length) {
