@@ -17,14 +17,35 @@ const { TallyConnector } = require('./tally-connector');
 const { DataExtractor } = require('./extractors/data-extractor');
 
 const app = express();
-app.use(cors({ origin: true, credentials: true }));
-app.use(express.json());
+// ── Security: CORS whitelist ──
+const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || 'http://localhost:3456').split(',').map(s => s.trim());
+app.use(cors({
+    origin: (origin, cb) => {
+        if (!origin || ALLOWED_ORIGINS.includes(origin) || ALLOWED_ORIGINS.includes('*')) cb(null, true);
+        else cb(null, false);
+    },
+    credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'DELETE'],
+}));
+app.use(express.json({ limit: '5mb' }));
+
+// ── Security: Session with stable secret ──
+const SESSION_SECRET = process.env.SESSION_SECRET || require('crypto').randomBytes(32).toString('hex');
 app.use(session({
-    secret: uuidv4(), // random per server start; fine for small scale
+    secret: SESSION_SECRET,
     resave: false,
     saveUninitialized: false,
-    cookie: { httpOnly: true, sameSite: 'lax', maxAge: 24 * 60 * 60 * 1000 } // 24h
+    cookie: { httpOnly: true, sameSite: 'strict', maxAge: 24 * 60 * 60 * 1000 } // 24h
 }));
+
+// ── Security: Standard headers ──
+app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('X-XSS-Protection', '1; mode=block');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+});
 
 // ===== AUTH HELPERS =====
 function isClientSession(req) {
@@ -107,7 +128,7 @@ const CLIENT_TABLE_NAMES = new Set([
     'account_groups', 'ledgers', 'trial_balance', 'profit_loss', 'balance_sheet',
     'vouchers', 'stock_summary', 'stock_item_ledger', 'bills_outstanding',
     'cost_centres', 'cost_allocations', 'gst_entries', 'payroll_entries', 'sync_log',
-    'excel_uploads', 'excel_data', 'upload_categories',
+    'excel_uploads', 'excel_data',
     'budgets', 'allocation_rules',
 ]);
 
@@ -1828,7 +1849,7 @@ app.get('/api/company-groups', (req, res) => {
     res.json(groups.map(g => ({ ...g, companies: memberMap[g.id] || [] })));
 });
 
-app.post('/api/company-groups', (req, res) => {
+app.post('/api/company-groups', adminOnly, (req, res) => {
     const { name, description, companyIds } = req.body;
     if (!name || !name.trim()) return res.status(400).json({ error: 'name is required' });
     if (!Array.isArray(companyIds) || companyIds.length === 0)
@@ -1853,7 +1874,7 @@ app.post('/api/company-groups', (req, res) => {
     } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-app.put('/api/company-groups/:id', (req, res) => {
+app.put('/api/company-groups/:id', adminOnly, (req, res) => {
     const id = Number(req.params.id);
     if (!db.prepare('SELECT id FROM company_groups WHERE id = ?').get(id))
         return res.status(404).json({ error: 'Group not found' });
@@ -1870,7 +1891,7 @@ app.put('/api/company-groups/:id', (req, res) => {
     res.json({ success: true });
 });
 
-app.delete('/api/company-groups/:id', (req, res) => {
+app.delete('/api/company-groups/:id', adminOnly, (req, res) => {
     const id = Number(req.params.id);
     if (!db.prepare('SELECT id FROM company_groups WHERE id = ?').get(id))
         return res.status(404).json({ error: 'Group not found' });
@@ -1885,7 +1906,7 @@ app.delete('/api/company-groups/:id', (req, res) => {
     res.json({ success: true });
 });
 
-app.put('/api/company-groups/:id/members', (req, res) => {
+app.put('/api/company-groups/:id/members', adminOnly, (req, res) => {
     const id = Number(req.params.id);
     if (!db.prepare('SELECT id FROM company_groups WHERE id = ?').get(id))
         return res.status(404).json({ error: 'Group not found' });
@@ -1923,7 +1944,7 @@ app.put('/api/company-groups/:id/members', (req, res) => {
     } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-app.post('/api/company-groups/:id/members/add', (req, res) => {
+app.post('/api/company-groups/:id/members/add', adminOnly, (req, res) => {
     const id = Number(req.params.id);
     if (!db.prepare('SELECT id FROM company_groups WHERE id = ?').get(id))
         return res.status(404).json({ error: 'Group not found' });
@@ -1939,7 +1960,7 @@ app.post('/api/company-groups/:id/members/add', (req, res) => {
 });
 
 // Remove a company from ALL groups (make it standalone)
-app.delete('/api/company-groups/members/company/:companyId', (req, res) => {
+app.delete('/api/company-groups/members/company/:companyId', adminOnly, (req, res) => {
     const companyId = Number(req.params.companyId);
     if (!companyId) return res.status(400).json({ error: 'Invalid companyId' });
     // Find which group this company belongs to and move its data to standalone
@@ -1966,7 +1987,7 @@ app.get('/api/allocation-rules', (req, res) => {
 });
 
 // Create allocation rule
-app.post('/api/allocation-rules', (req, res) => {
+app.post('/api/allocation-rules', adminOnly, (req, res) => {
     const { groupId, rule_name, rule_type, config, affects_dashboard } = req.body;
     if (!groupId || !rule_name || !rule_type || !config) {
         return res.status(400).json({ error: 'Missing required fields' });
@@ -1986,7 +2007,7 @@ app.post('/api/allocation-rules', (req, res) => {
 });
 
 // Update allocation rule
-app.put('/api/allocation-rules/:id', (req, res) => {
+app.put('/api/allocation-rules/:id', adminOnly, (req, res) => {
     const id = Number(req.params.id);
     const { rule_name, rule_type, config, is_active, sort_order, affects_dashboard } = req.body;
     const existing = db.prepare('SELECT * FROM allocation_rules WHERE id = ?').get(id);
@@ -2009,7 +2030,7 @@ app.put('/api/allocation-rules/:id', (req, res) => {
 });
 
 // Toggle allocation rule active/inactive
-app.put('/api/allocation-rules/:id/toggle', (req, res) => {
+app.put('/api/allocation-rules/:id/toggle', adminOnly, (req, res) => {
     const id = Number(req.params.id);
     const { is_active } = req.body;
     db.prepare('UPDATE allocation_rules SET is_active = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
@@ -2018,7 +2039,7 @@ app.put('/api/allocation-rules/:id/toggle', (req, res) => {
 });
 
 // Delete allocation rule
-app.delete('/api/allocation-rules/:id', (req, res) => {
+app.delete('/api/allocation-rules/:id', adminOnly, (req, res) => {
     const id = Number(req.params.id);
     db.prepare('DELETE FROM allocation_rules WHERE id = ?').run(id);
     res.json({ success: true });
@@ -2044,7 +2065,7 @@ app.get('/api/writeoff-rules', (req, res) => {
 });
 
 // Create writeoff rule
-app.post('/api/writeoff-rules', (req, res) => {
+app.post('/api/writeoff-rules', adminOnly, (req, res) => {
     const { groupId, rule_name, rule_type, company_ids, ledger_names, config, affects_dashboard } = req.body;
     if (!groupId || !rule_name || !rule_type || !company_ids?.length || !ledger_names?.length) {
         return res.status(400).json({ error: 'Missing required fields' });
@@ -2067,7 +2088,7 @@ app.post('/api/writeoff-rules', (req, res) => {
 });
 
 // Update writeoff rule
-app.put('/api/writeoff-rules/:id', (req, res) => {
+app.put('/api/writeoff-rules/:id', adminOnly, (req, res) => {
     const id = Number(req.params.id);
     const { rule_name, rule_type, company_ids, ledger_names, config, is_active, sort_order, affects_dashboard } = req.body;
     const existing = db.prepare('SELECT * FROM writeoff_rules WHERE id = ?').get(id);
@@ -2092,7 +2113,7 @@ app.put('/api/writeoff-rules/:id', (req, res) => {
 });
 
 // Toggle writeoff rule active/inactive
-app.put('/api/writeoff-rules/:id/toggle', (req, res) => {
+app.put('/api/writeoff-rules/:id/toggle', adminOnly, (req, res) => {
     const id = Number(req.params.id);
     const { is_active } = req.body;
     db.prepare('UPDATE writeoff_rules SET is_active = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
@@ -2101,7 +2122,7 @@ app.put('/api/writeoff-rules/:id/toggle', (req, res) => {
 });
 
 // Delete writeoff rule
-app.delete('/api/writeoff-rules/:id', (req, res) => {
+app.delete('/api/writeoff-rules/:id', adminOnly, (req, res) => {
     const id = Number(req.params.id);
     db.prepare('DELETE FROM writeoff_rules WHERE id = ?').run(id);
     res.json({ success: true });
@@ -2254,7 +2275,7 @@ app.delete('/api/admin/clients/:id', adminOnly, (req, res) => {
 });
 
 // Delete a company and all its data
-app.delete('/api/companies/:id', (req, res) => {
+app.delete('/api/companies/:id', adminOnly, (req, res) => {
     const id = Number(req.params.id);
     if (!id) return res.status(400).json({ error: 'Invalid company id' });
     const company = masterDb.prepare('SELECT id, name FROM companies WHERE id = ?').get(id);
@@ -5868,12 +5889,12 @@ app.get('/api/vcfo/status', (req, res) => {
 
     const items = db.prepare('SELECT * FROM vcfo_tracker_items WHERE group_id=? AND tracker_type=? AND is_active=1 ORDER BY sort_order, id').all(groupId, type);
     const memberIds = db.prepare('SELECT cgm.company_id FROM company_group_members cgm JOIN companies c ON c.id=cgm.company_id WHERE cgm.group_id=? AND c.is_active=1').all(groupId).map(r => r.company_id);
-    const companies = memberIds.length ? db.prepare(`SELECT id, name, entity_type, city, location FROM companies WHERE id IN (${memberIds.join(',')})`).all() : [];
+    const companies = memberIds.length ? db.prepare(`SELECT id, name, entity_type, city, location FROM companies WHERE id IN (${idPh(memberIds)})`).all(...memberIds) : [];
 
     let statusRows = [];
     if (period && items.length && memberIds.length) {
         const itemIds = items.map(i => i.id);
-        statusRows = db.prepare(`SELECT * FROM vcfo_tracker_status WHERE item_id IN (${itemIds.join(',')}) AND company_id IN (${memberIds.join(',')}) AND period_key=?`).all(period);
+        statusRows = db.prepare(`SELECT * FROM vcfo_tracker_status WHERE item_id IN (${idPh(itemIds)}) AND company_id IN (${idPh(memberIds)}) AND period_key=?`).all(...itemIds, ...memberIds, period);
     }
     // Build lookup: item_id -> company_id -> status row
     const statusMap = {};
@@ -5924,7 +5945,7 @@ app.get('/api/vcfo/summary', (req, res) => {
     if (!period || !totalCells) return res.json({ total: totalCells, completed: 0, pending: totalCells, overdue: 0, in_progress: 0 });
 
     const itemIds = items.map(i => i.id);
-    const counts = db.prepare(`SELECT status, COUNT(*) as cnt FROM vcfo_tracker_status WHERE item_id IN (${itemIds.join(',')}) AND company_id IN (${memberIds.join(',')}) AND period_key=? GROUP BY status`).all(period);
+    const counts = db.prepare(`SELECT status, COUNT(*) as cnt FROM vcfo_tracker_status WHERE item_id IN (${idPh(itemIds)}) AND company_id IN (${idPh(memberIds)}) AND period_key=? GROUP BY status`).all(...itemIds, ...memberIds, period);
     const map = {};
     for (const c of counts) map[c.status] = c.cnt;
     const filled = Object.values(map).reduce((a, b) => a + b, 0);
@@ -5991,12 +6012,12 @@ app.get('/api/audit/milestone-status', (req, res) => {
 
     const milestones = db.prepare('SELECT * FROM audit_milestones WHERE group_id=? AND is_active=1 ORDER BY sort_order, id').all(groupId);
     const memberIds = db.prepare('SELECT cgm.company_id FROM company_group_members cgm JOIN companies c ON c.id=cgm.company_id WHERE cgm.group_id=? AND c.is_active=1').all(groupId).map(r => r.company_id);
-    const companies = memberIds.length ? db.prepare(`SELECT id, name, entity_type, city, location FROM companies WHERE id IN (${memberIds.join(',')})`).all() : [];
+    const companies = memberIds.length ? db.prepare(`SELECT id, name, entity_type, city, location FROM companies WHERE id IN (${idPh(memberIds)})`).all(...memberIds) : [];
 
     let statusRows = [];
     if (fy && milestones.length && memberIds.length) {
         const mIds = milestones.map(m => m.id);
-        statusRows = db.prepare(`SELECT * FROM audit_milestone_status WHERE milestone_id IN (${mIds.join(',')}) AND company_id IN (${memberIds.join(',')}) AND fy_year=?`).all(fy);
+        statusRows = db.prepare(`SELECT * FROM audit_milestone_status WHERE milestone_id IN (${idPh(mIds)}) AND company_id IN (${idPh(memberIds)}) AND fy_year=?`).all(...mIds, ...memberIds, fy);
     }
     const statusMap = {};
     for (const s of statusRows) {
@@ -6065,7 +6086,7 @@ app.get('/api/audit/summary', (req, res) => {
     let msCompleted = 0, msInProgress = 0;
     if (fy && milestones.length && memberIds.length) {
         const mIds = milestones.map(m => m.id);
-        const counts = db.prepare(`SELECT status, COUNT(*) as cnt FROM audit_milestone_status WHERE milestone_id IN (${mIds.join(',')}) AND company_id IN (${memberIds.join(',')}) AND fy_year=? GROUP BY status`).all(fy);
+        const counts = db.prepare(`SELECT status, COUNT(*) as cnt FROM audit_milestone_status WHERE milestone_id IN (${idPh(mIds)}) AND company_id IN (${idPh(memberIds)}) AND fy_year=? GROUP BY status`).all(...mIds, ...memberIds, fy);
         for (const c of counts) { if (c.status === 'completed') msCompleted = c.cnt; if (c.status === 'in_progress') msInProgress = c.cnt; }
     }
 

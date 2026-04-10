@@ -24,7 +24,7 @@ const CLIENT_TABLES = [
     'account_groups', 'ledgers', 'trial_balance', 'profit_loss', 'balance_sheet',
     'vouchers', 'stock_summary', 'stock_item_ledger', 'bills_outstanding',
     'cost_centres', 'cost_allocations', 'gst_entries', 'payroll_entries', 'sync_log',
-    'excel_uploads', 'excel_data', 'upload_categories',
+    'excel_uploads', 'excel_data',
     'budgets', 'allocation_rules',
 ];
 
@@ -50,8 +50,43 @@ class DbManager {
         // Auto-migrate if needed
         this._autoMigrate();
 
-        // Open master DB
+        // Open master DB and ensure schema is up to date
         this.masterDb = this._openCached(getMasterDbPath(), 'master');
+        this._ensureMasterSchema();
+    }
+
+    /** Ensure master DB has all tables (handles upgrades to existing DBs) */
+    _ensureMasterSchema() {
+        const tables = this.masterDb.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(r => r.name);
+        if (!tables.includes('upload_categories')) {
+            this.masterDb.exec(`
+                CREATE TABLE IF NOT EXISTS upload_categories (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    slug TEXT NOT NULL UNIQUE,
+                    display_name TEXT NOT NULL,
+                    description TEXT,
+                    expected_columns TEXT DEFAULT '[]',
+                    is_active INTEGER DEFAULT 1,
+                    sort_order INTEGER DEFAULT 0,
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                );
+            `);
+            // Seed default categories
+            const insertCat = this.masterDb.prepare('INSERT OR IGNORE INTO upload_categories (slug, display_name, description, expected_columns, sort_order) VALUES (?, ?, ?, ?, ?)');
+            [
+                ['revenue', 'Revenue', 'Bill-wise revenue', '["Date","Bill No","Patient Name","Doctor","Department","Amount","Payment Mode"]', 1],
+                ['direct_income', 'Direct Income', 'Direct income breakdowns', '["Date","Description","Amount","Source"]', 2],
+                ['purchase', 'Purchases', 'Purchase details', '["Date","Invoice No","Supplier","Item","Quantity","Amount"]', 3],
+                ['direct_expenses', 'Direct Expenses', 'Direct costs', '["Date","Doctor Name","Department","Consultations","Amount"]', 4],
+                ['indirect_expenses', 'Indirect Expenses', 'Overhead expenses', '["Date","Description","Category","Amount"]', 5],
+                ['indirect_income', 'Indirect Income', 'Other income', '["Date","Description","Amount","Source"]', 6],
+                ['opening_stock', 'Opening Stock', 'Opening stock', '["Item Name","Stock Group","Quantity","Value"]', 7],
+                ['closing_stock', 'Closing Stock', 'Closing stock', '["Item Name","Stock Group","Quantity","Value"]', 8],
+                ['loans', 'Loans', 'Loan details', '["Lender","Loan Type","Outstanding","EMI","Due Date"]', 9],
+                ['custom', 'Custom Data', 'Supplementary data', '[]', 99],
+            ].forEach(c => insertCat.run(...c));
+            console.log('  Migrated upload_categories to master DB');
+        }
     }
 
     /** Get the master database connection */
